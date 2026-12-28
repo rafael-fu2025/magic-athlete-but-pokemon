@@ -1,0 +1,24 @@
+{
+  "name": "magic-athlete-but-pokemon-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "build:shared": "npm run build --workspace=@magic-athlete-pokemon/shared",
+    "dev:server": "npm run build:shared && npm run dev --workspace=@magic-athlete-pokemon/server",
+    "dev:client": "npm run build:shared && npm run dev --workspace=@magic-athlete-pokemon/client",
+    "build": "npm run build:shared && npm run build --workspace=@magic-athlete-pokemon/server && npm run build --workspace=@magic-athlete-pokemon/client",
+    "start": "npm run start --workspace=@magic-athlete-pokemon/server",
+    "play": "npm run build && npm run start",
+    "test": "npm run build:shared && npm run test --workspace=@magic-athlete-pokemon/shared && npm run test --workspace=@magic-athlete-pokemon/server",
+    "typecheck": "npm run build:shared && npm run typecheck --workspace=@magic-athlete-pokemon/shared && npm run typecheck --workspace=@magic-athlete-pokemon/server && npm run typecheck --workspace=@magic-athlete-pokemon/client"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.4"
+  }
+}
