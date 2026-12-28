@@ -19,8 +19,8 @@ export function ChatPanel({ log, chat, onSendChat }: ChatPanelProps) {
   };
 
   return (
-    <div className="ink-card bg-white rounded-2xl flex flex-col h-[320px] lg:h-[380px] overflow-hidden">
-      <div className="flex border-b-2 border-ink">
+    <div className="ink-card bg-white rounded-2xl flex flex-col flex-1 min-h-0 h-full overflow-hidden">
+      <div className="flex shrink-0 border-b-2 border-ink">
         <button
           type="button"
           onClick={() => setTab('feed')}
@@ -44,7 +44,7 @@ export function ChatPanel({ log, chat, onSendChat }: ChatPanelProps) {
       </div>
 
       {tab === 'feed' ? (
-        <div className="flex-1 overflow-y-auto p-3 space-y-1.5 text-xs">
+        <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-1.5 text-xs">
           {[...log].reverse().map((entry) => (
             <div
               key={entry.id}
@@ -68,7 +68,7 @@ export function ChatPanel({ log, chat, onSendChat }: ChatPanelProps) {
         </div>
       ) : (
         <>
-          <div className="flex-1 overflow-y-auto p-3 space-y-2 text-xs">
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2 text-xs">
             {chat.map((m) => (
               <div key={m.id} className="leading-snug">
                 <span className="font-bold mr-1.5" style={{ color: m.color }}>
@@ -81,7 +81,7 @@ export function ChatPanel({ log, chat, onSendChat }: ChatPanelProps) {
               <p className="text-ink/50 text-center py-6">Trash-talk your rivals here.</p>
             )}
           </div>
-          <form onSubmit={handleSubmit} className="flex border-t-2 border-ink">
+          <form onSubmit={handleSubmit} className="flex shrink-0 border-t-2 border-ink">
             <input
               type="text"
               value={text}
