@@ -15,6 +15,7 @@ import {
   createGrassTexture,
   createIslandBoardTexture,
   createNameplateTexture,
+  createPodiumLabelTexture,
   createSkyDomeTexture,
   createStandeeTexture,
 } from './textures';
@@ -206,7 +207,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
       0.1,
       140
     );
-    camera.position.set(0, 13.0, 13.0);
+    camera.position.set(0, 14.4, 14.6);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
@@ -318,17 +319,27 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
 
     // 5. 3D 1st/2nd/3rd Podium next to the active board (left side)
     const podiumGroup = new THREE.Group();
-    podiumGroup.position.set(-7.6, 0, 1.3);
+    podiumGroup.position.set(-8.65, 0, 0.4);
     podiumGroup.rotation.y = 0.25;
     const podiumConfigs = [
-      { x: -0.95, h: 0.9, color: '#38A1F3' },
-      { x: 0, h: 1.35, color: '#F59E0B' },
-      { x: 0.95, h: 0.65, color: '#22C55E' },
+      { x: -0.98, h: 0.92, color: '#38A1F3', rank: '2', sub: '2ND' },
+      { x: 0, h: 1.38, color: '#F59E0B', rank: '1', sub: '1ST' },
+      { x: 0.98, h: 0.68, color: '#22C55E', rank: '3', sub: '3RD' },
     ];
     for (const pc of podiumConfigs) {
+      const sideMat = new THREE.MeshStandardMaterial({ color: pc.color, roughness: 0.42 });
+      const frontMat = new THREE.MeshStandardMaterial({
+        map: createPodiumLabelTexture(pc.rank, pc.sub, pc.color, pc.h / 0.95),
+        roughness: 0.36,
+      });
+      const topMat = new THREE.MeshStandardMaterial({
+        map: createPodiumLabelTexture(pc.rank, pc.sub, pc.color, 1),
+        roughness: 0.38,
+      });
+      // BoxGeometry faces: +X, -X, +Y (top), -Y, +Z (front), -Z (back)
       const box = new THREE.Mesh(
-        new THREE.BoxGeometry(0.92, pc.h, 0.92),
-        new THREE.MeshStandardMaterial({ color: pc.color, roughness: 0.42 })
+        new THREE.BoxGeometry(0.96, pc.h, 0.96),
+        [sideMat, sideMat, topMat, sideMat, frontMat, frontMat]
       );
       box.position.set(pc.x, pc.h / 2, 0);
       box.castShadow = true;
@@ -463,11 +474,11 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
         camGoalPos.set(0, 9.8, 7.6);
         camGoalTarget.set(0, 0.2, BOARD_CENTER_Z);
       } else if (preset === 'podium') {
-        camGoalPos.set(-5.2, 4.6, 5.8);
-        camGoalTarget.set(-7.6, 1.1, 1.3);
+        camGoalPos.set(-6.0, 4.4, 4.9);
+        camGoalTarget.set(-8.65, 1.1, 0.4);
       } else if (preset === 'seat') {
-        camGoalPos.set(0, 7.6, -10.0);
-        camGoalTarget.set(0, 0.2, -1.2);
+        camGoalPos.set(0, 8.6, -12.0);
+        camGoalTarget.set(0, 0.2, -2.5);
       } else if (preset === 'follow' && st?.currentTurnRacerInstanceId) {
         const actor = standees.get(st.currentTurnRacerInstanceId);
         if (actor) {
@@ -475,8 +486,8 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
           camGoalPos.copy(actor.targetPos).add(new THREE.Vector3(0, 5.2, 5.2));
         }
       } else {
-        camGoalPos.set(0, 13.4, 13.4);
-        camGoalTarget.set(0, 0.2, -0.3);
+        camGoalPos.set(0, 14.6, 14.8);
+        camGoalTarget.set(0, 0.2, -1.1);
       }
       camTransitioning = true;
     };
@@ -502,7 +513,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
           m.visible = false;
         } else {
           m.visible = true;
-          m.position.set((idx - 1) * 6.4, 0.08, -8.4);
+          m.position.set((idx - 1) * 6.4, 0.08, -10.35);
           m.rotation.y = (idx - 1) * -0.08;
         }
       }
@@ -529,7 +540,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
       const cardGeo = new THREE.BoxGeometry(1.15, 0.03, 1.58);
       const cardBackMat = new THREE.MeshStandardMaterial({
         map: createCardBackTexture(),
-        roughness: 0.4,
+        roughness: 0.34,
       });
       const cardEdgeMat = new THREE.MeshStandardMaterial({ color: '#0F172A' });
 
@@ -539,7 +550,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
       st.players.forEach((p, idx) => {
         const spread = Math.min(16, pCount * 3.4);
         const x = pCount === 1 ? 0 : -spread / 2 + (idx / (pCount - 1)) * spread;
-        const z = -4.65;
+        const z = -5.75;
 
         const seat = new THREE.Group();
         seat.position.set(x, 0, z);
@@ -563,7 +574,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
             cardEdgeMat,
             cardEdgeMat,
           ]);
-          cardMesh.position.set((hIdx - (handCount - 1) / 2) * 0.62, 0.02 + hIdx * 0.012, -0.82);
+          cardMesh.position.set((hIdx - (handCount - 1) / 2) * 0.62, 0.02 + hIdx * 0.012, -0.92);
           cardMesh.rotation.y = (hIdx - (handCount - 1) / 2) * -0.06;
           cardMesh.castShadow = true;
           seat.add(cardMesh);
@@ -583,7 +594,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
             cardEdgeMat,
             cardEdgeMat,
           ]);
-          faceCard.position.set(0, 0.03, 1.38);
+          faceCard.position.set(0, 0.03, 1.48);
           faceCard.castShadow = true;
           seat.add(faceCard);
           clickableMeshes.push({ mesh: faceCard, racerId: myActive.racerId, baseY: 0.03 });
@@ -633,9 +644,9 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
 
         let desiredPos: THREE.Vector3;
         if (r.finishedPlace === 1) {
-          desiredPos = new THREE.Vector3(-7.6, 1.35, 1.3);
+          desiredPos = new THREE.Vector3(-8.65, 1.38, 0.4);
         } else if (r.finishedPlace === 2) {
-          desiredPos = new THREE.Vector3(-8.52, 0.9, 1.54);
+          desiredPos = new THREE.Vector3(-9.60, 0.92, 0.65);
         } else {
           const stack = bySpace.get(r.position) ?? [r.instanceId];
           desiredPos = spaceToWorld(currentTrack, r.position, stack.indexOf(r.instanceId), stack.length);
