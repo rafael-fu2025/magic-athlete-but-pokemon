@@ -1,3 +1,4 @@
+import cardBackUrl from '../assets/card-back.jpg';
 import * as THREE from 'three';
 import {
   getPokemonArtworkUrl,
@@ -100,91 +101,20 @@ export function createGrassTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/** Starburst rainbow card back texture matching Alolan Athlete */
-export function createCardBackTexture(): THREE.CanvasTexture {
-  const key = 'card_back_starburst';
+/** High-res Nano Banana generated Alolan Athlete card back texture (razor sharp with mipmaps & anisotropy) */
+export function createCardBackTexture(): THREE.Texture {
+  const key = 'card_back_starburst_hd';
   const cached = textureCache.get(key);
   if (cached) return cached;
 
-  const w = 360;
-  const h = 500;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
-
-  ctx.fillStyle = '#111827';
-  ctx.fillRect(0, 0, w, h);
-
-  // Rainbow starburst rays from center
-  const cx = w / 2;
-  const cy = h / 2;
-  const rayColors = ['#FF5C93', '#FFD43B', '#38A1F3', '#37C871', '#FF7A00', '#A855F7'];
-  const rays = 18;
-  ctx.save();
-  ctx.beginPath();
-  ctx.roundRect(14, 14, w - 28, h - 28, 18);
-  ctx.clip();
-
-  for (let i = 0; i < rays; i++) {
-    const a0 = (i / rays) * Math.PI * 2;
-    const a1 = ((i + 1) / rays) * Math.PI * 2;
-    ctx.fillStyle = rayColors[i % rayColors.length];
-    ctx.beginPath();
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(cx + Math.cos(a0) * 420, cy + Math.sin(a0) * 420);
-    ctx.lineTo(cx + Math.cos(a1) * 420, cy + Math.sin(a1) * 420);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  // Center Pokéball-inspired emblem
-  ctx.fillStyle = '#FFFFFF';
-  ctx.strokeStyle = '#111827';
-  ctx.lineWidth = 10;
-  ctx.beginPath();
-  ctx.arc(cx, cy, 78, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.fillStyle = '#EF4444';
-  ctx.beginPath();
-  ctx.arc(cx, cy, 74, Math.PI, 0);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = '#111827';
-  ctx.fillRect(cx - 78, cy - 8, 156, 16);
-
-  ctx.fillStyle = '#FFFFFF';
-  ctx.beginPath();
-  ctx.arc(cx, cy, 24, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.stroke();
-
-  // Title ribbon
-  ctx.fillStyle = '#111827';
-  ctx.beginPath();
-  ctx.roundRect(38, 42, w - 76, 54, 12);
-  ctx.fill();
-  ctx.fillStyle = '#FFD43B';
-  ctx.font = '900 26px "Archivo Black", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText('ALOLAN', cx, 69);
-
-  ctx.fillStyle = '#111827';
-  ctx.beginPath();
-  ctx.roundRect(38, h - 96, w - 76, 54, 12);
-  ctx.fill();
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillText('ATHLETE', cx, h - 69);
-
-  ctx.restore();
-
-  const tex = new THREE.CanvasTexture(canvas);
+  const loader = new THREE.TextureLoader();
+  const tex = loader.load(cardBackUrl);
   tex.colorSpace = THREE.SRGBColorSpace;
-  textureCache.set(key, tex);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.anisotropy = 16;
+  textureCache.set(key, tex as unknown as THREE.CanvasTexture);
   return tex;
 }
 
@@ -773,6 +703,70 @@ export function createSkyDomeTexture(): THREE.CanvasTexture {
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/** Crisp pop-art 1ST / 2ND / 3RD podium label texture */
+export function createPodiumLabelTexture(
+  rank: string,
+  subLabel: string,
+  bgColor: string,
+  heightScale = 1
+): THREE.CanvasTexture {
+  const key = `podium_${rank}_${subLabel}_${bgColor}_${heightScale.toFixed(2)}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const w = 512;
+  const h = Math.round(512 * heightScale);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  ctx.fillStyle = '#0F172A';
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.fillStyle = bgColor;
+  ctx.beginPath();
+  ctx.roundRect(18, 18, w - 36, h - 36, 26);
+  ctx.fill();
+
+  // Top glossy sheen
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.beginPath();
+  ctx.roundRect(28, 28, w - 56, Math.min(86, h * 0.24), 18);
+  ctx.fill();
+
+  // Bold rank circle badge
+  const cx = w / 2;
+  const cy = h * 0.48;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = '#0F172A';
+  ctx.lineWidth = 14;
+  const rad = Math.min(115, h * 0.31);
+  ctx.beginPath();
+  ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#0F172A';
+  ctx.font = `900 ${Math.round(rad * 1.18)}px "Archivo Black", sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(rank, cx, cy + 4);
+
+  // Bottom 1ST / 2ND / 3RD ribbon
+  if (h >= 300) {
+    ctx.fillStyle = '#0F172A';
+    ctx.font = '900 48px "Archivo Black", sans-serif';
+    ctx.fillText(subLabel, cx, h - 62);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
   textureCache.set(key, tex);
   return tex;
 }
