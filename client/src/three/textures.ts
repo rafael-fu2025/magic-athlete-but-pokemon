@@ -584,46 +584,125 @@ export function createCardFaceTexture(racerId: RacerId): THREE.CanvasTexture {
   return tex;
 }
 
-/** Crisp 3D die face texture with pips */
-export function createDieFaceTexture(pips: number, color: string): THREE.CanvasTexture {
-  const key = `die_${pips}_${color}`;
-  const cached = textureCache.get(key);
+const DIE_PIP_POS: Record<number, Array<[number, number]>> = {
+  1: [[0.5, 0.5]],
+  2: [[0.27, 0.27], [0.73, 0.73]],
+  3: [[0.25, 0.25], [0.5, 0.5], [0.75, 0.75]],
+  4: [[0.27, 0.27], [0.73, 0.27], [0.27, 0.73], [0.73, 0.73]],
+  5: [[0.25, 0.25], [0.75, 0.25], [0.5, 0.5], [0.25, 0.75], [0.75, 0.75]],
+  6: [[0.27, 0.23], [0.73, 0.23], [0.27, 0.5], [0.73, 0.5], [0.27, 0.77], [0.73, 0.77]],
+};
+
+const bumpCache = new Map<number, THREE.CanvasTexture>();
+
+/** Recessed-pip height/bump map for realistic molded acrylic dice */
+export function createDieBumpTexture(pips: number): THREE.CanvasTexture {
+  const cached = bumpCache.get(pips);
   if (cached) return cached;
 
-  const size = 256;
+  const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext('2d')!;
 
+  // Smooth raised acrylic surface
+  ctx.fillStyle = '#EAEAEA';
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle rounded edge falloff
+  const edgeGrad = ctx.createRadialGradient(size / 2, size / 2, size * 0.34, size / 2, size / 2, size * 0.68);
+  edgeGrad.addColorStop(0, 'rgba(255,255,255,0)');
+  edgeGrad.addColorStop(1, 'rgba(90,90,90,0.45)');
+  ctx.fillStyle = edgeGrad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Deep concave recessed pips
+  for (const [px, py] of DIE_PIP_POS[pips] ?? DIE_PIP_POS[1]) {
+    const cx = px * size;
+    const cy = py * size;
+    const r = size * 0.095;
+    const grad = ctx.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
+    grad.addColorStop(0, '#101010');
+    grad.addColorStop(0.75, '#353535');
+    grad.addColorStop(1, '#E0E0E0');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  bumpCache.set(pips, tex);
+  return tex;
+}
+
+/** High-res 512x512 glossy acrylic 3D die face texture with recessed ivory pips */
+export function createDieFaceTexture(pips: number, color: string): THREE.CanvasTexture {
+  const key = `die_pbr_${pips}_${color}`;
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  // Rich base resin color with gentle center-to-corner sheen
   ctx.fillStyle = color;
   ctx.fillRect(0, 0, size, size);
 
-  ctx.strokeStyle = 'rgba(15,23,42,0.45)';
-  ctx.lineWidth = 14;
-  ctx.strokeRect(7, 7, size - 14, size - 14);
+  const sheen = ctx.createRadialGradient(size * 0.38, size * 0.34, size * 0.06, size * 0.5, size * 0.5, size * 0.72);
+  sheen.addColorStop(0, 'rgba(255, 255, 255, 0.28)');
+  sheen.addColorStop(0.55, 'rgba(255, 255, 255, 0.0)');
+  sheen.addColorStop(1, 'rgba(0, 0, 0, 0.22)');
+  ctx.fillStyle = sheen;
+  ctx.fillRect(0, 0, size, size);
 
-  const pos: Record<number, Array<[number, number]>> = {
-    1: [[0.5, 0.5]],
-    2: [[0.28, 0.28], [0.72, 0.72]],
-    3: [[0.26, 0.26], [0.5, 0.5], [0.74, 0.74]],
-    4: [[0.28, 0.28], [0.72, 0.28], [0.28, 0.72], [0.72, 0.72]],
-    5: [[0.26, 0.26], [0.74, 0.26], [0.5, 0.5], [0.26, 0.74], [0.74, 0.74]],
-    6: [[0.28, 0.24], [0.72, 0.24], [0.28, 0.5], [0.72, 0.5], [0.28, 0.76], [0.72, 0.76]],
-  };
+  // Subtle recessed inner bevel frame
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.roundRect(22, 22, size - 44, size - 44, 52);
+  ctx.stroke();
 
-  ctx.fillStyle = '#FFFFFF';
-  ctx.strokeStyle = '#0F172A';
-  ctx.lineWidth = 6;
-  for (const [px, py] of pos[pips] ?? pos[1]) {
+  // Concave glossy ivory pips with soft inner occlusion rim
+  for (const [px, py] of DIE_PIP_POS[pips] ?? DIE_PIP_POS[1]) {
+    const cx = px * size;
+    const cy = py * size;
+    const r = size * 0.088;
+
+    // Outer recessed rim shadow
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.38)';
     ctx.beginPath();
-    ctx.arc(px * size, py * size, 23, 0, Math.PI * 2);
+    ctx.arc(cx, cy, r * 1.12, 0, Math.PI * 2);
     ctx.fill();
-    ctx.stroke();
+
+    // Concave ivory paint fill
+    const pipGrad = ctx.createRadialGradient(cx - r * 0.22, cy - r * 0.22, r * 0.12, cx, cy, r);
+    pipGrad.addColorStop(0, '#FFFFFF');
+    pipGrad.addColorStop(0.7, '#F1F5F9');
+    pipGrad.addColorStop(1, '#CBD5E1');
+    ctx.fillStyle = pipGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Crisp specular pinpoint highlight
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.28, cy - r * 0.28, r * 0.22, 0, Math.PI * 2);
+    ctx.fill();
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = 16;
   textureCache.set(key, tex);
   return tex;
 }
