@@ -1,3 +1,4 @@
+import { TabletopCanvas } from '../three/TabletopCanvas';
 import { useState } from 'react';
 import {
   RACERS,
@@ -69,7 +70,7 @@ export function Lobby({
               <p className="text-xs font-mono font-bold uppercase tracking-wider text-ink/60">
                 Paddock Staging Room
               </p>
-              <h1 className="font-display text-2xl sm:text-3xl tracking-tight">MAGICAL ATHLETE</h1>
+              <h1 className="font-display text-2xl sm:text-3xl tracking-tight">ALOLAN ATHLETE</h1>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -192,28 +193,40 @@ export function Lobby({
                     onChange={(trackSchedule) => onUpdateSettings({ trackSchedule })}
                     options={[
                       {
-                        value: 'standard',
-                        label: 'Official: Mild → Wild → Mild → Wild',
-                        badge: 'CMYK',
-                        description: 'Alternating Mild Mile and Wild Wilds tracks',
+                        value: 'alola_tour',
+                        label: "Alola Tour: Melemele → Akala → Ula'ula → Poni",
+                        badge: '4 ISLANDS',
+                        description: 'Race across all 4 unique Alola Island 3D boards',
                       },
                       {
-                        value: 'wild_first',
-                        label: 'Wild First: Wild → Mild → Wild → Mild',
-                        badge: 'WILD',
-                        description: 'Kick off Race 1 with hazards & arrows immediately',
-                      },
-                      {
-                        value: 'all_mild',
-                        label: 'All Mild Mile (4x)',
-                        badge: 'PURE',
-                        description: 'Pure racer powers with no track hazards',
-                      },
-                      {
-                        value: 'all_wild',
-                        label: 'All Wild Wilds (4x Chaos)',
+                        value: 'chaos_islands',
+                        label: "Chaos Islands: Akala → Ula'ula → Poni → Ula'ula",
                         badge: 'CHAOS',
-                        description: 'Maximum trips, boost arrows, and bonus stars',
+                        description: 'Branching paths, Mountain 6+ gates, FAINT! & Z-Crystals',
+                      },
+                      {
+                        value: 'melemele_only',
+                        label: 'All Melemele Mile (4x)',
+                        badge: 'PURE',
+                        description: 'Pure Pokémon abilities with no track hazards',
+                      },
+                      {
+                        value: 'akala_only',
+                        label: 'All Akala Adventure (4x)',
+                        badge: 'VOLCANO',
+                        description: 'Arrows, FAINT! spaces, and Z-Crystal bonuses',
+                      },
+                      {
+                        value: 'ula_ula_only',
+                        label: "All Ula'ula Uproar (4x)",
+                        badge: 'MOUNTAIN',
+                        description: 'Branching Mountain 6+ TO PASS shortcut vs. Z-Crystal loop',
+                      },
+                      {
+                        value: 'poni_only',
+                        label: 'All Poni Pass (4x)',
+                        badge: 'SPLIT',
+                        description: 'Arrow Ridge speed gauntlet vs. Faint Canyon',
                       },
                     ]}
                   />
@@ -285,7 +298,7 @@ export function Lobby({
               36 Unfair Racers · 4 Chaotic Races · 2–6 Players
             </p>
             <h1 className="font-display text-4xl sm:text-6xl tracking-tight leading-none">
-              MAGICAL ATHLETE
+              ALOLAN ATHLETE
             </h1>
           </div>
           <div className="flex items-center gap-2">

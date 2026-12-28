@@ -24,7 +24,7 @@ function fixedRng(values: number[]): () => number {
 
 function setupRacingState(
   racersByPlayer: Array<{ id: string; name: string; racerId: RacerId; pos?: number }>,
-  track: 'mild' | 'wild' = 'mild'
+  track: 'melemele' | 'akala' | 'ula_ula' | 'poni' = 'melemele'
 ): GameState {
   const first = racersByPlayer[0];
   const state = createInitialGameState('TEST', { id: first.id, name: first.name });
@@ -55,11 +55,13 @@ function setupRacingState(
 
 describe('Magical Athlete Shared Engine', () => {
   it('contains all 36 official CMYK racers and both 31-space tracks', () => {
-    expect(ALL_RACER_IDS).toHaveLength(36);
-    expect(Object.keys(RACERS)).toHaveLength(36);
-    expect(TRACKS.mild.spaces).toHaveLength(31);
-    expect(TRACKS.wild.spaces).toHaveLength(31);
-    expect(TRACKS.mild.corner2Index).toBe(15);
+    expect(ALL_RACER_IDS).toHaveLength(70);
+    expect(Object.keys(RACERS)).toHaveLength(70);
+    expect(TRACKS.melemele.spaces).toHaveLength(31);
+    expect(TRACKS.ula_ula.spaces).toHaveLength(31);
+    expect(TRACKS.poni.spaces).toHaveLength(31);
+    expect(TRACKS.akala.spaces).toHaveLength(31);
+    expect(TRACKS.melemele.corner2Index).toBe(15);
   });
 
   it('runs a complete 4-player snake draft (2 rounds, 4 racers each) and transitions to RACE_PICK', () => {
@@ -189,7 +191,7 @@ describe('Magical Athlete Shared Engine', () => {
         { id: 'p1', name: 'Runner', racerId: 'alchemist', pos: 0 },
         { id: 'p2', name: 'Rival', racerId: 'banana', pos: 20 },
       ],
-      'wild'
+      'akala'
     );
 
     moveRacer(state, state.activeRacers[0], 3, { isMainMove: true, source: 'main' });
@@ -200,5 +202,94 @@ describe('Magical Athlete Shared Engine', () => {
 
     moveRacer(state, state.activeRacers[0], -1, { isMainMove: false, source: 'power' });
     expect(state.activeRacers[0].tripped).toBe(true);
+  });
+});
+
+describe('Alola 4-Island branching & Mountain 6+ mechanics', () => {
+  it("triggers CHOOSE_BRANCH on Ula'ula Uproar and blocks Mountain (6+ TO PASS) on low rolls", () => {
+    const state = setupRacingState(
+      [
+        { id: 'p1', name: 'Ash', racerId: 'coach' },
+        { id: 'p2', name: 'Misty', racerId: 'coach' },
+      ],
+      'ula_ula'
+    );
+    const p1Racer = state.activeRacers.find((r) => r.ownerId === 'p1')!;
+    // Move 4 steps from Start (0 -> 1 -> 2 [SPLIT]): pauses at space 2 for CHOOSE_BRANCH
+    moveRacer(state, p1Racer, 4, { isMainMove: true, source: 'main' });
+    expect(state.pendingChoice?.type).toBe('CHOOSE_BRANCH');
+    expect(p1Racer.position).toBe(2);
+
+    // Choose Mountain Shortcut (space 3 -> +1 more step lands on 4, blocked before Mountain space 5 on roll < 6!)
+    const res = applyAction(state, 'p1', {
+      type: 'RESOLVE_CHOICE',
+      choiceId: state.pendingChoice!.id,
+      optionId: 'mountain_shortcut',
+    });
+    expect(res.ok).toBe(true);
+    expect(p1Racer.position).toBe(4);
+
+    // Roll a 6 (simulated via main move with delta 6): scales right past Mountain space 5!
+    state.lastDieRoll = { playerId: 'p1', racerInstanceId: p1Racer.instanceId, value: 6 };
+    moveRacer(state, p1Racer, 6, { isMainMove: true, source: 'main' });
+    expect(p1Racer.position).toBeGreaterThan(5);
+  });
+
+  it('triggers CHOOSE_BRANCH on Poni Pass between Arrow Ridge and Faint Canyon', () => {
+    const state = setupRacingState(
+      [
+        { id: 'p1', name: 'Ash', racerId: 'coach', pos: 4 },
+        { id: 'p2', name: 'Misty', racerId: 'coach', pos: 0 },
+      ],
+      'poni'
+    );
+    const p1Racer = state.activeRacers.find((r) => r.ownerId === 'p1')!;
+    moveRacer(state, p1Racer, 3, { isMainMove: true, source: 'main' });
+    expect(state.pendingChoice?.type).toBe('CHOOSE_BRANCH');
+    expect(p1Racer.position).toBe(5);
+
+    const res = applyAction(state, 'p1', {
+      type: 'RESOLVE_CHOICE',
+      choiceId: state.pendingChoice!.id,
+      optionId: 'faint_canyon',
+    });
+    expect(res.ok).toBe(true);
+    // Remaining steps: step 1 enters 13 (FAINT! passed), step 2 lands on 14 (Z-Crystal +1)
+    expect(p1Racer.position).toBe(14);
+    expect(state.players.find((p) => p.id === 'p1')!.bronzeChips).toBe(1);
+  });
+});
+
+describe('70-Racer Alolan Pokémon expansion abilities', () => {
+  it('lets Tapu Bulu plow straight through Ulaula 6+ TO PASS Mountain on a low roll', () => {
+    const state = setupRacingState(
+      [
+        { id: 'p1', name: 'Ash', racerId: 'tapu_bulu', pos: 4 },
+        { id: 'p2', name: 'Misty', racerId: 'coach', pos: 0 },
+      ],
+      'ula_ula'
+    );
+    const bulu = state.activeRacers.find((r) => r.ownerId === 'p1')!;
+    moveRacer(state, bulu, 2, { isMainMove: true, source: 'main' });
+    // Passes space 5 (Mountain) even with roll 2!
+    expect(bulu.position).toBe(6);
+  });
+
+  it('gives Palossand 2 Z-Crystal points on Z-Crystal spaces and keeps Komala immune to FAINT!', () => {
+    const state = setupRacingState(
+      [
+        { id: 'p1', name: 'Ash', racerId: 'palossand', pos: 2 },
+        { id: 'p2', name: 'Misty', racerId: 'komala', pos: 6 },
+      ],
+      'akala'
+    );
+    const pal = state.activeRacers.find((r) => r.ownerId === 'p1')!;
+    const kom = state.activeRacers.find((r) => r.ownerId === 'p2')!;
+    // Space 3 on Akala is Z-Crystal
+    moveRacer(state, pal, 1, { isMainMove: true, source: 'main' });
+    expect(state.players.find((p) => p.id === 'p1')!.bronzeChips).toBe(2);
+    // Space 7 on Akala is FAINT!
+    moveRacer(state, kom, 1, { isMainMove: true, source: 'main' });
+    expect(kom.tripped).toBe(false);
   });
 });

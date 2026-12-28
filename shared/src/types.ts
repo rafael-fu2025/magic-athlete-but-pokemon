@@ -34,41 +34,113 @@ export type RacerId =
   | 'stickler'
   | 'suckerfish'
   | 'third_wheel'
-  | 'twin';
+  | 'twin'
+  // 34 New Alolan Pokémon Racers (70 total)
+  | 'rowlet'
+  | 'litten'
+  | 'popplio'
+  | 'toucannon'
+  | 'gumshoos'
+  | 'vikavolt'
+  | 'oricorio_baile'
+  | 'oricorio_pau'
+  | 'oricorio_pom'
+  | 'oricorio_sensu'
+  | 'lycanroc'
+  | 'araquanid'
+  | 'salazzle'
+  | 'golisopod'
+  | 'palossand'
+  | 'minior'
+  | 'komala'
+  | 'turtonator'
+  | 'togedemaru'
+  | 'bruxish'
+  | 'drampa'
+  | 'dhelmise'
+  | 'tapu_lele'
+  | 'tapu_bulu'
+  | 'tapu_fini'
+  | 'solgaleo'
+  | 'nihilego'
+  | 'buzzwole'
+  | 'pheromosa'
+  | 'xurkitree'
+  | 'celesteela'
+  | 'kartana'
+  | 'blacephalon'
+  | 'marshadow';
 
-export type TrackSide = 'mild' | 'wild';
+export type TrackSide = 'melemele' | 'akala' | 'ula_ula' | 'poni';
 
-export type TrackSchedulePreset = 'standard' | 'all_mild' | 'all_wild' | 'wild_first';
+export type TrackSchedulePreset =
+  | 'alola_tour'
+  | 'melemele_only'
+  | 'akala_only'
+  | 'ula_ula_only'
+  | 'poni_only'
+  | 'chaos_islands';
 
-export type SpaceEffectType = 'normal' | 'start' | 'finish' | 'arrow' | 'trip' | 'star';
+export type SpaceEffectType =
+  | 'normal'
+  | 'start'
+  | 'finish'
+  | 'arrow'
+  | 'faint'
+  | 'z_crystal'
+  | 'mountain'
+  | 'branch';
+
+export interface TrackBranchOption {
+  id: string;
+  label: string;
+  detail: string;
+  nextSpace: number;
+}
 
 export interface TrackSpace {
   index: number;
   type: SpaceEffectType;
   color: 'pink' | 'yellow' | 'green' | 'blue' | 'red' | 'start' | 'finish';
+  /** Normalized board coordinates in [-1, 1] x [-1, 1] for 3D board rendering & standee placement */
+  x: number;
+  z: number;
+  /** Monotonic progress score (0..30) toward finish across branches */
+  progress: number;
+  /** Optional explicit next space when merging from a branch */
+  nextIndex?: number;
+  /** Optional explicit previous space when moving backward */
+  prevIndex?: number;
   milestone?: number;
   arrowDelta?: number; // positive = forward, negative = backward
+  mountainMinRoll?: number; // e.g. 6 for "6+ TO PASS"
+  branchOptions?: TrackBranchOption[];
   label?: string;
 }
 
 export interface TrackDefinition {
   id: TrackSide;
   name: string;
+  islandName: string;
   subtitle: string;
-  length: number; // 30 (spaces 0..30 => 31 total spaces)
-  corner1Index: number; // 12
-  corner2Index: number; // 15 (Blimp corner)
+  badge: string;
+  themeColor: string;
+  length: number; // finish index (30)
+  corner1Index: number;
+  corner2Index: number;
   spaces: TrackSpace[];
 }
 
 export interface RacerDefinition {
   id: RacerId;
   name: string;
+  dexNumber: number; // Official PokéAPI artwork ID
+  pokemonTypes: string[];
   powerTitle: string;
   powerText: string;
   bio: string;
   rulesNote?: string;
-  accent: string; // hex color matching CMYK card art
+  accent: string; // hex color matching card pop-art theme
   badge: string; // short icon/emoji motif
   tierScore: number; // heuristic draft strength for bots (1-10)
   tags: Array<'movement' | 'chaos' | 'points' | 'warp' | 'dice' | 'elimination' | 'copy'>;
@@ -85,7 +157,7 @@ export type GamePhase =
 
 export interface GameSettings {
   trackSchedule: TrackSchedulePreset;
-  doubleRacerThreePlayer: boolean; // official 3-player double racer variant (p.26)
+  doubleRacerThreePlayer: boolean;
   turnTimerSeconds: number;
 }
 
@@ -99,24 +171,24 @@ export interface PlayerState {
   points: number;
   goldChips: number[];
   silverChips: number[];
-  bronzeChips: number; // total bronze chip points (can be reduced by Sisyphus)
-  hand: RacerId[]; // remaining undrafted-out racers
+  bronzeChips: number; // Z-Crystal bonus points
+  hand: RacerId[];
   usedRacers: RacerId[];
-  pickedForRace: RacerId[]; // secret picks for current race
+  pickedForRace: RacerId[];
 }
 
 export interface ActiveRacer {
-  instanceId: string; // e.g. "p1:r0"
+  instanceId: string;
   ownerId: string;
-  racerId: RacerId; // visual token identity (Egg/Twin keep their own token!)
-  effectivePowerId: RacerId; // actual power ID (Egg/Twin adopt chosen racer; Copycat resolves dynamically)
-  copiedRacerId?: RacerId; // for Egg, Twin, or Copycat tie-break
+  racerId: RacerId;
+  effectivePowerId: RacerId;
+  copiedRacerId?: RacerId;
   position: number; // 0 = Start, 30 = Finish
-  tripped: boolean;
+  tripped: boolean; // Fainted state (skip next main move to recover)
   finishedPlace: 1 | 2 | null;
   eliminated: boolean;
   eliminatedOrder?: number;
-  mastermindPrediction?: string; // instanceId predicted to win
+  mastermindPrediction?: string;
   turnStartPos: number;
   movedThisTurn: boolean;
   firstTurnTaken: boolean;
@@ -125,14 +197,15 @@ export interface ActiveRacer {
 export type PendingChoiceType =
   | 'EGG_PICK'
   | 'TWIN_PICK'
-  | 'CHOOSE_ACTIVE_RACER' // 2P / 3P double-racer: pick which racer acts next on your turn
+  | 'CHOOSE_ACTIVE_RACER'
   | 'MASTERMIND_PREDICT'
   | 'GENIUS_PREDICT'
-  | 'BEFORE_MAIN_MOVE' // Cheerleader, Hypnotist, Third Wheel, Flip Flop, Legs, or proceed to Roll
-  | 'ROLL_DECISION' // After rolling: Alchemist (4 instead), Rocket Scientist (double+trip), Magician/Dicemonger reroll, or Confirm Move
-  | 'DUEL_OFFER' // Duelist optional DUEL!
-  | 'SUCKERFISH_OFFER' // Suckerfish optional ride-along
-  | 'COPYCAT_TIE_PICK'; // Copycat tie-breaker when multiple racers share the lead
+  | 'BEFORE_MAIN_MOVE'
+  | 'ROLL_DECISION'
+  | 'CHOOSE_BRANCH'
+  | 'DUEL_OFFER'
+  | 'SUCKERFISH_OFFER'
+  | 'COPYCAT_TIE_PICK';
 
 export interface PendingChoice {
   id: string;
@@ -149,7 +222,6 @@ export interface PendingChoice {
     targetInstanceId?: string;
     dieValue?: number;
   }>;
-  // Context for resuming after decision
   currentRoll?: number;
   rerollsRemaining?: number;
   dicemongerRerollUsed?: boolean;
@@ -164,6 +236,12 @@ export interface PendingChoice {
   duelOpponentIds?: string[];
   suckerfishTargetSpace?: number;
   suckerfishMoverId?: string;
+  // Branch choice resumption context
+  branchRemainingSteps?: number;
+  branchMoveSource?: 'main' | 'power' | 'track';
+  branchIsMainMove?: boolean;
+  branchStartPos?: number;
+  branchRollValue?: number;
 }
 
 export interface RaceResult {
@@ -187,10 +265,10 @@ export interface GameLogEntry {
 }
 
 export interface DraftState {
-  round: number; // 1..2 (or 1..4 in 3P double racer)
+  round: number;
   totalRounds: number;
   pool: RacerId[];
-  pickOrder: string[]; // playerIds in snake order for current round
+  pickOrder: string[];
   pickIndex: number;
   firstDrafterIndex: number;
   rollOffRolls: Record<string, number>;
@@ -206,21 +284,21 @@ export interface GameState {
   raceNumber: number; // 1..4
   trackOrder: TrackSide[];
   currentTrack: TrackSide;
-  goldStack: number[]; // top is index 0: [3, 4, 4, 5]
-  silverStack: number[]; // top is index 0: [1, 2, 2, 3]
-  previousRaceWinners: RacerId[]; // for Twin
+  goldStack: number[]; // [3, 4, 4, 5]
+  silverStack: number[]; // [1, 2, 2, 3]
+  previousRaceWinners: RacerId[];
   draft: DraftState | null;
   activeRacers: ActiveRacer[];
-  turnOrder: string[]; // playerIds in clockwise order
+  turnOrder: string[];
   currentTurnPlayerIndex: number;
   currentTurnRacerInstanceId: string | null;
-  racersActedThisTurn: string[]; // for 2P / 3P double-racer
-  isFirstRoundOfRace: boolean; // for 2P first-turn single-racer rule
-  extraTurnsQueue: string[]; // playerIds (Genius)
-  nextTurnOverridePlayerId: string | null; // Skipper
+  racersActedThisTurn: string[];
+  isFirstRoundOfRace: boolean;
+  extraTurnsQueue: string[];
+  nextTurnOverridePlayerId: string | null;
   pendingChoice: PendingChoice | null;
   lastDieRoll: { playerId: string; racerInstanceId: string; value: number; predicted?: number } | null;
-  preRaceQueue: string[]; // racer instanceIds that need Egg or Twin pick
+  preRaceQueue: string[];
   raceHistory: RaceResult[];
   eliminationCounter: number;
   loopGuardCounter: number;
@@ -229,7 +307,7 @@ export interface GameState {
 }
 
 export interface PublicPlayerState extends Omit<PlayerState, 'pickedForRace'> {
-  pickedForRace: RacerId[]; // empty/masked for other players during RACE_PICK
+  pickedForRace: RacerId[];
   hasPickedForRace: boolean;
 }
 
@@ -242,7 +320,14 @@ export interface PublicGameState extends Omit<GameState, 'players' | 'deck'> {
 export type GameAction =
   | { type: 'DRAFT_PICK'; racerId: RacerId }
   | { type: 'RACE_PICK_SUBMIT'; racerIds: RacerId[] }
-  | { type: 'RESOLVE_CHOICE'; choiceId: string; optionId: string; targetId?: string; dieValue?: number; spaceIndex?: number }
+  | {
+      type: 'RESOLVE_CHOICE';
+      choiceId: string;
+      optionId: string;
+      targetId?: string;
+      dieValue?: number;
+      spaceIndex?: number;
+    }
   | { type: 'ROLL_DIE' }
   | { type: 'NEXT_RACE' }
   | { type: 'PLAY_AGAIN' };

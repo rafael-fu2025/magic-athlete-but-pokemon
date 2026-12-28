@@ -1,0 +1,994 @@
+import React, { useEffect, useRef } from 'react';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import {
+  ALL_TRACK_SIDES,
+  TRACKS,
+  type PublicGameState,
+  type RacerId,
+  type TrackSide,
+} from '@magic-athlete-pokemon/shared';
+import {
+  createCardBackTexture,
+  createCardFaceTexture,
+  createDieFaceTexture,
+  createGrassTexture,
+  createIslandBoardTexture,
+  createNameplateTexture,
+  createSkyDomeTexture,
+  createStandeeTexture,
+} from './textures';
+import { buildIslandLandmarks, type IslandLandmarkRig } from './LandmarksBuilder';
+import { sfx } from '../lib/sound';
+
+export type CameraPreset = 'table' | 'board' | 'follow' | 'podium' | 'seat';
+
+interface TabletopCanvasProps {
+  state: PublicGameState | null;
+  viewerId: string | null;
+  cameraPreset: CameraPreset;
+  onInspectRacer?: (racerId: RacerId) => void;
+}
+
+const BOARD_W = 11.4;
+const BOARD_H = 0.24;
+const BOARD_D = 8.55;
+const BOARD_CENTER_Z = 1.1;
+
+function spaceToWorld(
+  trackSide: TrackSide,
+  spaceIndex: number,
+  stackOffset = 0,
+  stackTotal = 1
+): THREE.Vector3 {
+  const track = TRACKS[trackSide];
+  const sp = track.spaces[spaceIndex] ?? track.spaces[0];
+  const wx = sp.x * (BOARD_W * 0.45);
+  const wz = BOARD_CENTER_Z + sp.z * (BOARD_D * 0.44);
+  if (stackTotal <= 1) return new THREE.Vector3(wx, BOARD_H, wz);
+  const angle = (stackOffset / stackTotal) * Math.PI * 2;
+  const r = 0.34;
+  return new THREE.Vector3(wx + Math.cos(angle) * r, BOARD_H, wz + Math.sin(angle) * r);
+}
+
+/** Build step-by-step tile indices between two spaces along the track graph (capped for warps) */
+function buildTilePath(trackSide: TrackSide, fromIdx: number, toIdx: number): number[] {
+  if (fromIdx === toIdx) return [];
+  const track = TRACKS[trackSide];
+  const path: number[] = [];
+  if (toIdx > fromIdx && toIdx - fromIdx <= 12) {
+    let cur = fromIdx;
+    let guard = 0;
+    while (cur !== toIdx && guard < 12) {
+      guard += 1;
+      const sp = track.spaces[cur];
+      const next = sp?.nextIndex !== undefined ? sp.nextIndex : cur + 1;
+      if (next > 30 || next === cur) break;
+      path.push(next);
+      cur = next;
+    }
+    if (cur === toIdx) return path;
+  } else if (toIdx < fromIdx && fromIdx - toIdx <= 6) {
+    let cur = fromIdx;
+    let guard = 0;
+    while (cur !== toIdx && guard < 6) {
+      guard += 1;
+      const sp = track.spaces[cur];
+      const prev = sp?.prevIndex !== undefined ? sp.prevIndex : cur - 1;
+      if (prev < 0 || prev === cur) break;
+      path.push(prev);
+      cur = prev;
+    }
+    if (cur === toIdx) return path;
+  }
+  // Fallback single warp/long jump directly to destination
+  return [toIdx];
+}
+
+// Target Euler orientation so the rolled face (1..6) points straight UP (+Y)
+// BoxGeometry face order: +X (3), -X (4), +Y (1), -Y (6), +Z (2), -Z (5)
+function dieTargetRotation(value: number): THREE.Euler {
+  switch (value) {
+    case 1:
+      return new THREE.Euler(0, 0, 0);
+    case 6:
+      return new THREE.Euler(Math.PI, 0, 0);
+    case 2:
+      return new THREE.Euler(-Math.PI / 2, 0, 0);
+    case 5:
+      return new THREE.Euler(Math.PI / 2, 0, 0);
+    case 3:
+      return new THREE.Euler(0, 0, Math.PI / 2);
+    case 4:
+      return new THREE.Euler(0, 0, -Math.PI / 2);
+    default:
+      return new THREE.Euler(0, 0, 0);
+  }
+}
+
+interface StandeeActor {
+  group: THREE.Group;
+  racerId: RacerId;
+  standeeMesh: THREE.Mesh;
+  dizzyGroup: THREE.Group;
+  spaceIndex: number;
+  currentPos: THREE.Vector3;
+  startPos: THREE.Vector3;
+  targetPos: THREE.Vector3;
+  waypoints: THREE.Vector3[];
+  hopStepCount: number;
+  hopDelay: number;
+  hopT: number;
+  squashT: number;
+  tripped: boolean;
+  finishedPlace: 1 | 2 | null;
+}
+
+interface SparkParticle {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
+  state,
+  viewerId,
+  cameraPreset,
+  onInspectRacer,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const stateRef = useRef<PublicGameState | null>(state);
+  const viewerIdRef = useRef<string | null>(viewerId);
+  const presetRef = useRef<CameraPreset>(cameraPreset);
+  const inspectRef = useRef(onInspectRacer);
+  const lastRollKeyRef = useRef<string>('');
+
+  stateRef.current = state;
+  viewerIdRef.current = viewerId;
+  presetRef.current = cameraPreset;
+  inspectRef.current = onInspectRacer;
+
+  const syncSceneRef = useRef<((st: PublicGameState | null) => void) | null>(null);
+  const applyCameraRef = useRef<((preset: CameraPreset) => void) | null>(null);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    // 1. Renderer & Scene
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setSize(container.clientWidth, container.clientHeight);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.14;
+    container.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.Fog('#BAE6FD', 34, 78);
+
+    // Tropical Alola Sky Dome
+    const skyDome = new THREE.Mesh(
+      new THREE.SphereGeometry(68, 24, 16),
+      new THREE.MeshBasicMaterial({ map: createSkyDomeTexture(), side: THREE.BackSide, fog: false })
+    );
+    scene.add(skyDome);
+
+    // Stylized drifting tropical clouds overhead
+    const cloudsGroup = new THREE.Group();
+    const cloudMat = new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      roughness: 1,
+      transparent: true,
+      opacity: 0.82,
+    });
+    const clouds: THREE.Group[] = [];
+    for (let i = 0; i < 6; i++) {
+      const cg = new THREE.Group();
+      for (let b = 0; b < 3; b++) {
+        const puff = new THREE.Mesh(new THREE.SphereGeometry(1.4 + (b === 1 ? 0.5 : 0), 10, 10), cloudMat);
+        puff.position.set((b - 1) * 1.4, b === 1 ? 0.35 : 0, 0);
+        puff.scale.set(1.2, 0.55, 0.9);
+        cg.add(puff);
+      }
+      const a = (i / 6) * Math.PI * 2;
+      cg.position.set(Math.cos(a) * 26, 15 + (i % 3) * 2.5, Math.sin(a) * 26);
+      cloudsGroup.add(cg);
+      clouds.push(cg);
+    }
+    scene.add(cloudsGroup);
+
+    const camera = new THREE.PerspectiveCamera(
+      43,
+      container.clientWidth / container.clientHeight,
+      0.1,
+      140
+    );
+    camera.position.set(0, 13.0, 13.0);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.maxPolarAngle = Math.PI * 0.44;
+    controls.minPolarAngle = 0.14;
+    controls.minDistance = 5.2;
+    controls.maxDistance = 27;
+    controls.target.set(0, 0.2, 0.2);
+
+    // 2. Warm Tropical Sunlight & Hemisphere Lighting
+    const hemi = new THREE.HemisphereLight('#FFFDF5', '#1F5C28', 0.9);
+    scene.add(hemi);
+
+    const sun = new THREE.DirectionalLight('#FFF6D8', 1.48);
+    sun.position.set(11, 19, 12);
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048);
+    sun.shadow.camera.near = 2;
+    sun.shadow.camera.far = 48;
+    const d = 17;
+    sun.shadow.camera.left = -d;
+    sun.shadow.camera.right = d;
+    sun.shadow.camera.top = d;
+    sun.shadow.camera.bottom = -d;
+    sun.shadow.bias = -0.0005;
+    scene.add(sun);
+
+    const rimLight = new THREE.DirectionalLight('#93C5FD', 0.48);
+    rimLight.position.set(-12, 9, -11);
+    scene.add(rimLight);
+
+    // 3. Lush Grass Tabletop + Warm Wooden Stadium Rim
+    const grass = new THREE.Mesh(
+      new THREE.PlaneGeometry(92, 92),
+      new THREE.MeshStandardMaterial({
+        map: createGrassTexture(),
+        roughness: 0.92,
+        metalness: 0.0,
+      })
+    );
+    grass.rotation.x = -Math.PI / 2;
+    grass.receiveShadow = true;
+    scene.add(grass);
+
+    // Octagonal warm wood tabletop border framing the play area
+    const tableRim = new THREE.Mesh(
+      new THREE.RingGeometry(15.5, 16.9, 8),
+      new THREE.MeshStandardMaterial({ color: '#78350F', roughness: 0.65, metalness: 0.08 })
+    );
+    tableRim.rotation.x = -Math.PI / 2;
+    tableRim.rotation.z = Math.PI / 8;
+    tableRim.position.set(0, 0.02, -1.6);
+    tableRim.receiveShadow = true;
+    scene.add(tableRim);
+
+    // 4. Active Island Board & 3 Staged Island Boards
+    const boardSideMat = new THREE.MeshStandardMaterial({ color: '#0F172A', roughness: 0.52 });
+    const activeBoardMat = new THREE.MeshStandardMaterial({
+      map: createIslandBoardTexture('melemele'),
+      roughness: 0.4,
+      metalness: 0.04,
+    });
+    const activeBoardMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(BOARD_W, BOARD_H, BOARD_D),
+      [boardSideMat, boardSideMat, activeBoardMat, boardSideMat, boardSideMat, boardSideMat]
+    );
+    activeBoardMesh.position.set(0, BOARD_H / 2, BOARD_CENTER_Z);
+    activeBoardMesh.castShadow = true;
+    activeBoardMesh.receiveShadow = true;
+    scene.add(activeBoardMesh);
+
+    const stagedBoardsGroup = new THREE.Group();
+    scene.add(stagedBoardsGroup);
+    const stagedBoardMeshes: Record<TrackSide, THREE.Mesh> = {} as Record<TrackSide, THREE.Mesh>;
+    for (const side of ALL_TRACK_SIDES) {
+      const topMat = new THREE.MeshStandardMaterial({
+        map: createIslandBoardTexture(side),
+        roughness: 0.45,
+      });
+      const m = new THREE.Mesh(
+        new THREE.BoxGeometry(BOARD_W * 0.48, 0.14, BOARD_D * 0.48),
+        [boardSideMat, boardSideMat, topMat, boardSideMat, boardSideMat, boardSideMat]
+      );
+      m.castShadow = true;
+      m.receiveShadow = true;
+      stagedBoardMeshes[side] = m;
+      stagedBoardsGroup.add(m);
+    }
+
+    // 3D Island Landmarks mounted on active board
+    let currentLandmarkTrack: TrackSide | null = null;
+    let landmarkRig: IslandLandmarkRig | null = null;
+
+    // Active tile pulsing highlight ring
+    const activeRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.46, 0.62, 32),
+      new THREE.MeshBasicMaterial({
+        color: '#FDE047',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.88,
+      })
+    );
+    activeRing.rotation.x = -Math.PI / 2;
+    activeRing.position.set(0, BOARD_H + 0.03, BOARD_CENTER_Z);
+    activeRing.visible = false;
+    scene.add(activeRing);
+
+    // 5. 3D 1st/2nd/3rd Podium next to the active board (left side)
+    const podiumGroup = new THREE.Group();
+    podiumGroup.position.set(-7.6, 0, 1.3);
+    podiumGroup.rotation.y = 0.25;
+    const podiumConfigs = [
+      { x: -0.95, h: 0.9, color: '#38A1F3' },
+      { x: 0, h: 1.35, color: '#F59E0B' },
+      { x: 0.95, h: 0.65, color: '#22C55E' },
+    ];
+    for (const pc of podiumConfigs) {
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(0.92, pc.h, 0.92),
+        new THREE.MeshStandardMaterial({ color: pc.color, roughness: 0.42 })
+      );
+      box.position.set(pc.x, pc.h / 2, 0);
+      box.castShadow = true;
+      box.receiveShadow = true;
+      podiumGroup.add(box);
+    }
+    scene.add(podiumGroup);
+
+    // 6. 3D Gold/Silver Medal Stacks & Z-Crystal Pile (right side of board)
+    const bankGroup = new THREE.Group();
+    bankGroup.position.set(7.4, 0, 1.2);
+    scene.add(bankGroup);
+
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: '#FACC15',
+      metalness: 0.74,
+      roughness: 0.22,
+    });
+    const silverMat = new THREE.MeshStandardMaterial({
+      color: '#E2E8F0',
+      metalness: 0.76,
+      roughness: 0.24,
+    });
+    const zCrystalMat = new THREE.MeshStandardMaterial({
+      color: '#F59E0B',
+      emissive: '#B45309',
+      emissiveIntensity: 0.42,
+      metalness: 0.3,
+      roughness: 0.16,
+    });
+
+    const rebuildBank = (goldCount: number, silverCount: number) => {
+      while (bankGroup.children.length > 0) bankGroup.remove(bankGroup.children[0]);
+      const discGeo = new THREE.CylinderGeometry(0.62, 0.62, 0.14, 24);
+      for (let i = 0; i < goldCount; i++) {
+        const m = new THREE.Mesh(discGeo, goldMat);
+        m.position.set(0, 0.08 + i * 0.15, -0.8);
+        m.castShadow = true;
+        bankGroup.add(m);
+      }
+      for (let i = 0; i < silverCount; i++) {
+        const m = new THREE.Mesh(discGeo, silverMat);
+        m.position.set(0, 0.08 + i * 0.15, 0.65);
+        m.castShadow = true;
+        bankGroup.add(m);
+      }
+      const crystalGeo = new THREE.OctahedronGeometry(0.38, 0);
+      for (let i = 0; i < 4; i++) {
+        const c = new THREE.Mesh(crystalGeo, zCrystalMat);
+        const a = (i / 4) * Math.PI * 2;
+        c.position.set(Math.cos(a) * 0.42, 0.36, 2.0 + Math.sin(a) * 0.42);
+        c.rotation.set(0.2 * i, a, 0.15);
+        c.castShadow = true;
+        bankGroup.add(c);
+      }
+    };
+    rebuildBank(4, 4);
+
+    // 7. 3D Landing Sparkle Particle System
+    const sparksGroup = new THREE.Group();
+    scene.add(sparksGroup);
+    const sparks: SparkParticle[] = [];
+    const sparkGeo = new THREE.OctahedronGeometry(0.09, 0);
+
+    const spawnLandingSparks = (pos: THREE.Vector3, colorHex = '#FDE047', count = 7) => {
+      const mat = new THREE.MeshBasicMaterial({ color: colorHex, transparent: true, opacity: 1 });
+      for (let i = 0; i < count; i++) {
+        const mesh = new THREE.Mesh(sparkGeo, mat.clone());
+        mesh.position.set(pos.x, pos.y + 0.12, pos.z);
+        const a = (i / count) * Math.PI * 2 + Math.random() * 0.4;
+        const speed = 1.1 + Math.random() * 1.4;
+        sparksGroup.add(mesh);
+        sparks.push({
+          mesh,
+          vel: new THREE.Vector3(Math.cos(a) * speed, 1.8 + Math.random() * 1.3, Math.sin(a) * speed),
+          life: 0,
+          maxLife: 0.48 + Math.random() * 0.2,
+        });
+      }
+    };
+
+    // 8. Dynamic Groups: Standees, Player Seats, Tabletop 3D Die
+    const standeesGroup = new THREE.Group();
+    scene.add(standeesGroup);
+    const standees = new Map<string, StandeeActor>();
+
+    const seatsGroup = new THREE.Group();
+    scene.add(seatsGroup);
+    const clickableMeshes: Array<{ mesh: THREE.Object3D; racerId: RacerId; baseY: number }> = [];
+    let hoveredMesh: THREE.Object3D | null = null;
+
+    // 3D Physical Tabletop Die
+    const dieGeo = new THREE.BoxGeometry(0.95, 0.95, 0.95);
+    const dieMaterials = [3, 4, 1, 6, 2, 5].map(
+      (n) => new THREE.MeshStandardMaterial({ map: createDieFaceTexture(n, '#EF4444'), roughness: 0.28 })
+    );
+    const tableDie = new THREE.Mesh(dieGeo, dieMaterials);
+    tableDie.position.set(6.9, 0.48, 3.7);
+    tableDie.castShadow = true;
+    tableDie.receiveShadow = true;
+    scene.add(tableDie);
+
+    const dieAnim = {
+      active: false,
+      t: 1,
+      startPos: new THREE.Vector3(6.9, 0.48, 3.7),
+      endPos: new THREE.Vector3(6.9, 0.48, 3.7),
+      targetEuler: new THREE.Euler(0, 0, 0),
+    };
+
+    const triggerDieRoll = (value: number, color: string) => {
+      const mats = [3, 4, 1, 6, 2, 5].map(
+        (n) => new THREE.MeshStandardMaterial({ map: createDieFaceTexture(n, color), roughness: 0.28 })
+      );
+      tableDie.material = mats;
+      dieAnim.active = true;
+      dieAnim.t = 0;
+      dieAnim.startPos.set(5.4 + (Math.random() - 0.5) * 1.2, 3.6, 4.5);
+      dieAnim.endPos.set(6.7 + (Math.random() - 0.5) * 0.8, 0.48, 3.4 + (Math.random() - 0.5) * 0.8);
+      dieAnim.targetEuler = dieTargetRotation(value);
+      sfx.roll();
+    };
+
+    // Camera transition target
+    const camGoalPos = new THREE.Vector3(0, 13.0, 13.0);
+    const camGoalTarget = new THREE.Vector3(0, 0.2, 0.2);
+    let camTransitioning = false;
+
+    const applyCameraPreset = (preset: CameraPreset) => {
+      const st = stateRef.current;
+      if (preset === 'board') {
+        camGoalPos.set(0, 9.8, 7.6);
+        camGoalTarget.set(0, 0.2, BOARD_CENTER_Z);
+      } else if (preset === 'podium') {
+        camGoalPos.set(-5.2, 4.6, 5.8);
+        camGoalTarget.set(-7.6, 1.1, 1.3);
+      } else if (preset === 'seat') {
+        camGoalPos.set(0, 7.6, -10.0);
+        camGoalTarget.set(0, 0.2, -1.2);
+      } else if (preset === 'follow' && st?.currentTurnRacerInstanceId) {
+        const actor = standees.get(st.currentTurnRacerInstanceId);
+        if (actor) {
+          camGoalTarget.copy(actor.targetPos).add(new THREE.Vector3(0, 0.6, 0));
+          camGoalPos.copy(actor.targetPos).add(new THREE.Vector3(0, 5.2, 5.2));
+        }
+      } else {
+        camGoalPos.set(0, 13.4, 13.4);
+        camGoalTarget.set(0, 0.2, -0.3);
+      }
+      camTransitioning = true;
+    };
+    applyCameraRef.current = applyCameraPreset;
+
+    // 9. Sync Function: updates boards, landmarks, standees, tile-by-tile hops, seats, medals & dice
+    const syncScene = (st: PublicGameState | null) => {
+      const currentTrack: TrackSide = st?.currentTrack ?? 'melemele';
+      activeBoardMat.map = createIslandBoardTexture(currentTrack);
+      activeBoardMat.needsUpdate = true;
+      if (currentLandmarkTrack !== currentTrack) {
+        if (landmarkRig) scene.remove(landmarkRig.group);
+        landmarkRig = buildIslandLandmarks(currentTrack, BOARD_H, BOARD_CENTER_Z);
+        scene.add(landmarkRig.group);
+        currentLandmarkTrack = currentTrack;
+      }
+
+      const otherSides = ALL_TRACK_SIDES.filter((s) => s !== currentTrack);
+      for (const side of ALL_TRACK_SIDES) {
+        const m = stagedBoardMeshes[side];
+        const idx = otherSides.indexOf(side);
+        if (idx === -1) {
+          m.visible = false;
+        } else {
+          m.visible = true;
+          m.position.set((idx - 1) * 6.4, 0.08, -8.4);
+          m.rotation.y = (idx - 1) * -0.08;
+        }
+      }
+
+      if (!st) return;
+
+      rebuildBank(st.goldStack.length, st.silverStack.length);
+
+      let justRolled = false;
+      if (st.lastDieRoll) {
+        const rollKey = `${st.raceNumber}:${st.lastDieRoll.racerInstanceId}:${st.lastDieRoll.value}:${st.log.length}`;
+        if (rollKey !== lastRollKeyRef.current) {
+          lastRollKeyRef.current = rollKey;
+          const roller = st.players.find((p) => p.id === st.lastDieRoll!.playerId);
+          triggerDieRoll(st.lastDieRoll.value, roller?.color ?? '#EF4444');
+          justRolled = true;
+        }
+      }
+
+      // Rebuild player seats & 3D tabletop cards along the back rim
+      while (seatsGroup.children.length > 0) seatsGroup.remove(seatsGroup.children[0]);
+      clickableMeshes.length = 0;
+
+      const cardGeo = new THREE.BoxGeometry(1.15, 0.03, 1.58);
+      const cardBackMat = new THREE.MeshStandardMaterial({
+        map: createCardBackTexture(),
+        roughness: 0.4,
+      });
+      const cardEdgeMat = new THREE.MeshStandardMaterial({ color: '#0F172A' });
+
+      const activeTurnPlayerId = st.turnOrder[st.currentTurnPlayerIndex];
+      const pCount = Math.max(1, st.players.length);
+
+      st.players.forEach((p, idx) => {
+        const spread = Math.min(16, pCount * 3.4);
+        const x = pCount === 1 ? 0 : -spread / 2 + (idx / (pCount - 1)) * spread;
+        const z = -4.65;
+
+        const seat = new THREE.Group();
+        seat.position.set(x, 0, z);
+
+        const plateMat = new THREE.MeshStandardMaterial({
+          map: createNameplateTexture(p.name, p.color, p.points, p.id === activeTurnPlayerId),
+          roughness: 0.4,
+        });
+        const plate = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 0.65), plateMat);
+        plate.rotation.x = -Math.PI / 2;
+        plate.position.set(0, 0.02, 0.15);
+        seat.add(plate);
+
+        const handCount = p.hand.length;
+        for (let hIdx = 0; hIdx < handCount; hIdx++) {
+          const cardMesh = new THREE.Mesh(cardGeo, [
+            cardEdgeMat,
+            cardEdgeMat,
+            cardBackMat,
+            cardBackMat,
+            cardEdgeMat,
+            cardEdgeMat,
+          ]);
+          cardMesh.position.set((hIdx - (handCount - 1) / 2) * 0.62, 0.02 + hIdx * 0.012, -0.82);
+          cardMesh.rotation.y = (hIdx - (handCount - 1) / 2) * -0.06;
+          cardMesh.castShadow = true;
+          seat.add(cardMesh);
+        }
+
+        const myActive = st.activeRacers.find((r) => r.ownerId === p.id && !r.eliminated);
+        if (myActive) {
+          const faceMat = new THREE.MeshStandardMaterial({
+            map: createCardFaceTexture(myActive.racerId),
+            roughness: 0.35,
+          });
+          const faceCard = new THREE.Mesh(cardGeo, [
+            cardEdgeMat,
+            cardEdgeMat,
+            faceMat,
+            cardBackMat,
+            cardEdgeMat,
+            cardEdgeMat,
+          ]);
+          faceCard.position.set(0, 0.03, 1.38);
+          faceCard.castShadow = true;
+          seat.add(faceCard);
+          clickableMeshes.push({ mesh: faceCard, racerId: myActive.racerId, baseY: 0.03 });
+        }
+
+        const miniDisc = new THREE.CylinderGeometry(0.24, 0.24, 0.08, 16);
+        p.goldChips.forEach((_, gi) => {
+          const m = new THREE.Mesh(miniDisc, goldMat);
+          m.position.set(1.15, 0.05 + gi * 0.09, 0.85);
+          seat.add(m);
+        });
+        p.silverChips.forEach((_, si) => {
+          const m = new THREE.Mesh(miniDisc, silverMat);
+          m.position.set(1.15, 0.05 + si * 0.09, 1.4);
+          seat.add(m);
+        });
+        for (let bi = 0; bi < Math.min(p.bronzeChips, 6); bi++) {
+          const c = new THREE.Mesh(new THREE.OctahedronGeometry(0.16, 0), zCrystalMat);
+          c.position.set(-1.15, 0.16 + bi * 0.18, 1.15);
+          seat.add(c);
+        }
+
+        seatsGroup.add(seat);
+      });
+
+      // Update / Create 3D Pokémon Standee Meeples
+      const activeIds = new Set(st.activeRacers.filter((r) => !r.eliminated).map((r) => r.instanceId));
+      for (const [id, actor] of standees.entries()) {
+        if (!activeIds.has(id)) {
+          standeesGroup.remove(actor.group);
+          standees.delete(id);
+        }
+      }
+
+      const bySpace = new Map<number, string[]>();
+      for (const r of st.activeRacers) {
+        if (r.eliminated || r.finishedPlace !== null) continue;
+        const arr = bySpace.get(r.position) ?? [];
+        arr.push(r.instanceId);
+        bySpace.set(r.position, arr);
+      }
+
+      for (const r of st.activeRacers) {
+        if (r.eliminated) continue;
+        const owner = st.players.find((p) => p.id === r.ownerId);
+        const pColor = owner?.color ?? '#EF4444';
+
+        let desiredPos: THREE.Vector3;
+        if (r.finishedPlace === 1) {
+          desiredPos = new THREE.Vector3(-7.6, 1.35, 1.3);
+        } else if (r.finishedPlace === 2) {
+          desiredPos = new THREE.Vector3(-8.52, 0.9, 1.54);
+        } else {
+          const stack = bySpace.get(r.position) ?? [r.instanceId];
+          desiredPos = spaceToWorld(currentTrack, r.position, stack.indexOf(r.instanceId), stack.length);
+        }
+
+        let actor = standees.get(r.instanceId);
+        if (!actor || actor.racerId !== r.racerId) {
+          if (actor) standeesGroup.remove(actor.group);
+
+          const group = new THREE.Group();
+
+          const baseMesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.42, 0.48, 0.16, 24),
+            new THREE.MeshStandardMaterial({ color: pColor, roughness: 0.32, metalness: 0.18 })
+          );
+          baseMesh.position.y = 0.08;
+          baseMesh.castShadow = true;
+          baseMesh.receiveShadow = true;
+          group.add(baseMesh);
+
+          const standeeMat = new THREE.MeshStandardMaterial({
+            map: createStandeeTexture(r.racerId, pColor),
+            transparent: true,
+            alphaTest: 0.2,
+            side: THREE.DoubleSide,
+            roughness: 0.28,
+          });
+          const standeeMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.18, 1.18), standeeMat);
+          standeeMesh.position.y = 0.72;
+          standeeMesh.castShadow = true;
+          group.add(standeeMesh);
+
+          const dizzyGroup = new THREE.Group();
+          dizzyGroup.position.y = 1.42;
+          dizzyGroup.visible = false;
+          const starGeo = new THREE.OctahedronGeometry(0.09, 0);
+          const starMat = new THREE.MeshBasicMaterial({ color: '#FDE047' });
+          for (let s = 0; s < 3; s++) {
+            const sm = new THREE.Mesh(starGeo, starMat);
+            const a = (s / 3) * Math.PI * 2;
+            sm.position.set(Math.cos(a) * 0.32, 0, Math.sin(a) * 0.32);
+            dizzyGroup.add(sm);
+          }
+          group.add(dizzyGroup);
+
+          group.position.copy(desiredPos);
+          standeesGroup.add(group);
+
+          actor = {
+            group,
+            racerId: r.racerId,
+            standeeMesh,
+            dizzyGroup,
+            spaceIndex: r.position,
+            currentPos: desiredPos.clone(),
+            startPos: desiredPos.clone(),
+            targetPos: desiredPos.clone(),
+            waypoints: [],
+            hopStepCount: 0,
+            hopDelay: 0,
+            hopT: 1,
+            squashT: 1,
+            tripped: r.tripped,
+            finishedPlace: r.finishedPlace,
+          };
+          standees.set(r.instanceId, actor);
+        } else {
+          if (actor.spaceIndex !== r.position || actor.targetPos.distanceTo(desiredPos) > 0.06) {
+            // Queue sequential tile-by-tile hops!
+            const stepIndices =
+              r.finishedPlace !== null
+                ? []
+                : buildTilePath(currentTrack, actor.spaceIndex, r.position);
+            const q: THREE.Vector3[] = [];
+            for (let si = 0; si < stepIndices.length; si++) {
+              const isLast = si === stepIndices.length - 1;
+              q.push(isLast ? desiredPos.clone() : spaceToWorld(currentTrack, stepIndices[si]));
+            }
+            if (q.length === 0) q.push(desiredPos.clone());
+            actor.waypoints = q;
+            actor.spaceIndex = r.position;
+            actor.hopStepCount = 0;
+            // Sync standee launch smoothly after the 3D die settles
+            actor.hopDelay = justRolled ? 0.65 : 0;
+            if (actor.hopT >= 1 && actor.hopDelay <= 0) {
+              actor.startPos.copy(actor.currentPos);
+              actor.targetPos.copy(actor.waypoints.shift()!);
+              actor.hopT = 0;
+            }
+          }
+          actor.tripped = r.tripped;
+          actor.finishedPlace = r.finishedPlace;
+        }
+
+        clickableMeshes.push({ mesh: actor.standeeMesh, racerId: r.racerId, baseY: 0.72 });
+      }
+
+      if (st.currentTurnRacerInstanceId) {
+        const curActor = standees.get(st.currentTurnRacerInstanceId);
+        if (curActor && curActor.finishedPlace === null) {
+          activeRing.visible = true;
+          activeRing.position.set(curActor.targetPos.x, BOARD_H + 0.03, curActor.targetPos.z);
+        } else {
+          activeRing.visible = false;
+        }
+      } else {
+        activeRing.visible = false;
+      }
+
+      // Auto-frame Podium on RACE_SUMMARY / GAME_OVER
+      if (st.phase === 'RACE_SUMMARY' || st.phase === 'GAME_OVER') {
+        applyCameraPreset('podium');
+      } else if (presetRef.current === 'follow') {
+        applyCameraPreset('follow');
+      }
+    };
+    syncSceneRef.current = syncScene;
+    syncScene(stateRef.current);
+
+    // 10. Raycasting for 3D Card & Standee Hover Lift + Click Zoom
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let downX = 0;
+    let downY = 0;
+
+    const onPointerDown = (e: PointerEvent) => {
+      downX = e.clientX;
+      downY = e.clientY;
+      camTransitioning = false;
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(clickableMeshes.map((c) => c.mesh), false);
+      if (hits.length > 0) {
+        const entry = clickableMeshes.find((c) => c.mesh === hits[0].object);
+        if (entry) {
+          sfx.cardFlip();
+          inspectRef.current?.(entry.racerId);
+        }
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(clickableMeshes.map((c) => c.mesh), false);
+      hoveredMesh = hits.length > 0 ? hits[0].object : null;
+      renderer.domElement.style.cursor = hoveredMesh ? 'pointer' : 'grab';
+    };
+
+    renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
+    renderer.domElement.addEventListener('pointermove', onPointerMove);
+
+    const onResize = () => {
+      if (!container) return;
+      camera.aspect = container.clientWidth / container.clientHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(container.clientWidth, container.clientHeight);
+    };
+    window.addEventListener('resize', onResize);
+
+    // 11. 60fps Animation Loop
+    let rafId = 0;
+    const clock = new THREE.Clock();
+
+    const animate = () => {
+      rafId = requestAnimationFrame(animate);
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const elapsed = clock.getElapsedTime();
+
+      // Gentle ambient orbit in Lobby backdrop
+      const stNow = stateRef.current;
+      if (!stNow || stNow.phase === 'LOBBY') {
+        const a = elapsed * 0.14;
+        camera.position.set(Math.sin(a) * 14.2, 11.8, Math.cos(a) * 14.2);
+        controls.target.set(0, 0.3, 0.5);
+      } else if (camTransitioning) {
+        camera.position.lerp(camGoalPos, Math.min(1, dt * 4.5));
+        controls.target.lerp(camGoalTarget, Math.min(1, dt * 4.5));
+        if (
+          camera.position.distanceTo(camGoalPos) < 0.05 &&
+          controls.target.distanceTo(camGoalTarget) < 0.05
+        ) {
+          camTransitioning = false;
+        }
+      }
+      controls.update();
+
+      // Drift tropical clouds lazily
+      cloudsGroup.rotation.y = elapsed * 0.015;
+      clouds.forEach((c, idx) => {
+        c.position.y = 15 + (idx % 3) * 2.5 + Math.sin(elapsed * 0.5 + idx) * 0.35;
+      });
+
+      // Active tile pulse
+      if (activeRing.visible) {
+        const s = 1 + Math.sin(elapsed * 5.2) * 0.1;
+        activeRing.scale.set(s, s, 1);
+      }
+
+      // Hover lift on 3D cards & standees
+      for (const item of clickableMeshes) {
+        const goalY = item.mesh === hoveredMesh ? item.baseY + 0.18 : item.baseY;
+        item.mesh.position.y += (goalY - item.mesh.position.y) * Math.min(1, dt * 12);
+      }
+
+      // Animate Pokémon Standees (sequential tile-by-tile hops + squash & stretch + sparks + FAINT!)
+      for (const actor of standees.values()) {
+        if (actor.hopDelay > 0) {
+          actor.hopDelay = Math.max(0, actor.hopDelay - dt);
+          if (actor.hopDelay === 0 && actor.waypoints.length > 0 && actor.hopT >= 1) {
+            actor.startPos.copy(actor.currentPos);
+            actor.targetPos.copy(actor.waypoints.shift()!);
+            actor.hopT = 0;
+          }
+        }
+
+        if (actor.hopT < 1) {
+          actor.hopT = Math.min(1, actor.hopT + dt * 4.2);
+          const ease = 1 - Math.pow(1 - actor.hopT, 2.2);
+          actor.currentPos.lerpVectors(actor.startPos, actor.targetPos, ease);
+          const arcY = Math.sin(actor.hopT * Math.PI) * 0.88;
+          actor.group.position.set(
+            actor.currentPos.x,
+            actor.currentPos.y + arcY,
+            actor.currentPos.z
+          );
+          // Stretch mid-air
+          const stretchY = 1 + Math.sin(actor.hopT * Math.PI) * 0.16;
+          const squashXZ = 1 / Math.sqrt(stretchY);
+          actor.group.scale.set(squashXZ, stretchY, squashXZ);
+
+          if (actor.hopT >= 1) {
+            actor.squashT = 0;
+            sfx.hop(actor.hopStepCount);
+            actor.hopStepCount += 1;
+            spawnLandingSparks(actor.targetPos, actor.finishedPlace ? '#FACC15' : '#FFFFFF', 5);
+            if (actor.waypoints.length > 0) {
+              actor.startPos.copy(actor.targetPos);
+              actor.targetPos.copy(actor.waypoints.shift()!);
+              actor.hopT = 0;
+            }
+          }
+        } else {
+          // Juicy landing squash recovery
+          if (actor.squashT < 1) {
+            actor.squashT = Math.min(1, actor.squashT + dt * 7);
+            const sq = Math.sin(actor.squashT * Math.PI) * 0.14;
+            actor.group.scale.set(1 + sq, 1 - sq, 1 + sq);
+          } else {
+            actor.group.scale.set(1, 1, 1);
+          }
+          const victoryBounce =
+            actor.finishedPlace !== null ? Math.abs(Math.sin(elapsed * 5.5)) * 0.38 : 0;
+          actor.group.position.set(
+            actor.targetPos.x,
+            actor.targetPos.y + victoryBounce,
+            actor.targetPos.z
+          );
+        }
+
+        // Smooth FAINT! tip-over + spinning dizzy stars
+        const targetTilt = actor.tripped ? Math.PI * 0.42 : 0;
+        actor.standeeMesh.rotation.x += (targetTilt - actor.standeeMesh.rotation.x) * Math.min(1, dt * 8);
+        actor.dizzyGroup.visible = actor.tripped;
+        if (actor.tripped) {
+          actor.dizzyGroup.rotation.y = elapsed * 4.8;
+        }
+      }
+
+      // Animate landing sparkles
+      for (let i = sparks.length - 1; i >= 0; i--) {
+        const sp = sparks[i];
+        sp.life += dt;
+        if (sp.life >= sp.maxLife) {
+          sparksGroup.remove(sp.mesh);
+          (sp.mesh.material as THREE.Material).dispose();
+          sparks.splice(i, 1);
+          continue;
+        }
+        sp.vel.y -= 6.5 * dt;
+        sp.mesh.position.addScaledVector(sp.vel, dt);
+        sp.mesh.rotation.x += dt * 8;
+        sp.mesh.rotation.y += dt * 8;
+        const alpha = 1 - sp.life / sp.maxLife;
+        (sp.mesh.material as THREE.MeshBasicMaterial).opacity = alpha;
+        sp.mesh.scale.setScalar(alpha);
+      }
+
+      // Animate 3D Tabletop Die tumble
+      if (dieAnim.active) {
+        dieAnim.t = Math.min(1, dieAnim.t + dt * 1.15);
+        const t = dieAnim.t;
+        const bounce = Math.abs(Math.sin(t * Math.PI * 2.5)) * (1 - t) * 2.3;
+        tableDie.position.lerpVectors(dieAnim.startPos, dieAnim.endPos, t);
+        tableDie.position.y = dieAnim.endPos.y + bounce;
+        if (t < 0.84) {
+          tableDie.rotation.x += dt * 15;
+          tableDie.rotation.y += dt * 12;
+          tableDie.rotation.z += dt * 9;
+        } else {
+          tableDie.rotation.x += (dieAnim.targetEuler.x - tableDie.rotation.x) * 0.35;
+          tableDie.rotation.y += (dieAnim.targetEuler.y - tableDie.rotation.y) * 0.35;
+          tableDie.rotation.z += (dieAnim.targetEuler.z - tableDie.rotation.z) * 0.35;
+        }
+        if (t >= 1) {
+          tableDie.rotation.copy(dieAnim.targetEuler);
+          tableDie.position.copy(dieAnim.endPos);
+          spawnLandingSparks(dieAnim.endPos, '#FDE047', 8);
+          dieAnim.active = false;
+        }
+      }
+
+      landmarkRig?.update(elapsed, dt);
+      renderer.render(scene, camera);
+    };
+    animate();
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', onResize);
+      renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('pointermove', onPointerMove);
+      controls.dispose();
+      renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    syncSceneRef.current?.(state);
+  }, [state]);
+
+  useEffect(() => {
+    applyCameraRef.current?.(cameraPreset);
+  }, [cameraPreset]);
+
+  return (
+    <div
+      ref={containerRef}
+      className="fixed inset-0 w-full h-full overflow-hidden select-none"
+      aria-label="Alolan Athlete 3D Tabletop"
+    />
+  );
+};
