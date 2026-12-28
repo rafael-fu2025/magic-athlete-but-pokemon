@@ -41,6 +41,22 @@ const BOARD_H = 0.24;
 const BOARD_D = 8.55;
 const BOARD_CENTER_Z = 1.1;
 
+// Tabletop 3D die physics & play-area bounds (no tray — the die rolls freely across the whole table)
+const DIE_HALF = 0.44;
+const DIE_CORNER = DIE_HALF - 0.03;
+const DIE_REST_X = 7.65;
+const DIE_REST_Z = 4.45;
+const DIE_DRAG_HEIGHT = DIE_HALF + 1.55;
+const DIE_GRAVITY = 30;
+const DIE_RESTITUTION = 0.3;
+const DIE_FRICTION = 0.55;
+// A uniform cube's inertia tensor is isotropic: I = (1/6) m a² = (2/3) m h² (mass = 1)
+const DIE_INV_INERTIA = 1 / ((2 / 3) * DIE_HALF * DIE_HALF);
+const DIE_STEP = 1 / 120;
+// Circular inner edge of the wooden table rim (RingGeometry 15.5..16.9 at z = -1.6)
+const TABLE_RIM_CENTER = { x: 0, z: -1.6 };
+const TABLE_RIM_RADIUS = 15.5;
+
 function spaceToWorld(
   trackSide: TrackSide,
   spaceIndex: number,
@@ -334,42 +350,111 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
     activeRing.visible = false;
     scene.add(activeRing);
 
-    // 3D Target Arrow Beacon (appears after die stops for manual grab-and-place movement!)
+    // 3D Extruded Target Arrow Beacon (classic beveled 3D arrow + target reticle)
     const targetArrowGroup = new THREE.Group();
-    const arrowMat = new THREE.MeshStandardMaterial({
+    const arrowMat = new THREE.MeshPhysicalMaterial({
       color: '#FACC15',
-      emissive: '#CA8A04',
-      emissiveIntensity: 0.55,
+      emissive: '#B45309',
+      emissiveIntensity: 0.42,
+      roughness: 0.18,
+      metalness: 0.55,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.12,
+    });
+    const arrowInlayMat = new THREE.MeshPhysicalMaterial({
+      color: '#FFFBEB',
+      emissive: '#FDE047',
+      emissiveIntensity: 0.35,
       roughness: 0.22,
-      metalness: 0.15,
+      metalness: 0.2,
+      clearcoat: 0.8,
+      clearcoatRoughness: 0.16,
     });
     const arrowRingMat = new THREE.MeshBasicMaterial({
       color: '#FDE047',
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.9,
     });
-    const arrowCone = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.72, 16), arrowMat);
-    arrowCone.rotation.x = Math.PI; // Point straight down at target tile
-    arrowCone.position.y = 1.45;
-    arrowCone.castShadow = true;
-    targetArrowGroup.add(arrowCone);
+    const arrowGlowMat = new THREE.MeshBasicMaterial({
+      color: '#FDE047',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.2,
+      depthWrite: false,
+    });
 
-    const arrowShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.68, 16), arrowMat);
-    arrowShaft.position.y = 2.08;
-    arrowShaft.castShadow = true;
-    targetArrowGroup.add(arrowShaft);
+    // Classic arrow silhouette (shaft + barbed head) pointing straight down (-Y)
+    const buildArrowShape = (scale: number): THREE.Shape => {
+      const shape = new THREE.Shape();
+      const halfShaft = 0.19 * scale;
+      const shaftTop = 2.05 * scale;
+      const shaftBottom = 1.02 * scale;
+      const headHalf = 0.68 * scale;
+      const headTop = 1.08 * scale;
+      const tipY = 0.02 * scale;
+      shape.moveTo(-halfShaft, shaftTop);
+      shape.lineTo(halfShaft, shaftTop);
+      shape.lineTo(halfShaft, shaftBottom);
+      shape.lineTo(headHalf, headTop);
+      shape.lineTo(0, tipY);
+      shape.lineTo(-headHalf, headTop);
+      shape.lineTo(-halfShaft, shaftBottom);
+      shape.closePath();
+      return shape;
+    };
 
-    const arrowGroundRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.66, 32), arrowRingMat);
+    const arrowGeo = new THREE.ExtrudeGeometry(buildArrowShape(1), {
+      depth: 0.16,
+      bevelEnabled: true,
+      bevelThickness: 0.045,
+      bevelSize: 0.045,
+      bevelSegments: 3,
+      curveSegments: 4,
+    });
+    arrowGeo.translate(0, 0, -0.08);
+    const arrowMesh = new THREE.Mesh(arrowGeo, arrowMat);
+    arrowMesh.castShadow = true;
+    arrowMesh.receiveShadow = true;
+    arrowMesh.position.y = 0.34;
+    targetArrowGroup.add(arrowMesh);
+
+    // Bright inlaid arrow on both faces so the beacon reads as a crafted 3D object
+    const arrowInlayGeo = new THREE.ExtrudeGeometry(buildArrowShape(0.56), {
+      depth: 0.2,
+      bevelEnabled: true,
+      bevelThickness: 0.02,
+      bevelSize: 0.02,
+      bevelSegments: 2,
+      curveSegments: 4,
+    });
+    arrowInlayGeo.translate(0, 0, -0.1);
+    const arrowInlayOffsetY = 0.4554;
+    const arrowInlay = new THREE.Mesh(arrowInlayGeo, arrowInlayMat);
+    arrowInlay.position.y = 0.34 + arrowInlayOffsetY;
+    arrowInlay.castShadow = true;
+    targetArrowGroup.add(arrowInlay);
+
+    const arrowGlowDisc = new THREE.Mesh(new THREE.CircleGeometry(0.42, 36), arrowGlowMat);
+    arrowGlowDisc.rotation.x = -Math.PI / 2;
+    arrowGlowDisc.position.y = 0.03;
+    targetArrowGroup.add(arrowGlowDisc);
+
+    const arrowGroundRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.66, 40), arrowRingMat);
     arrowGroundRing.rotation.x = -Math.PI / 2;
     arrowGroundRing.position.y = 0.04;
     targetArrowGroup.add(arrowGroundRing);
 
+    const arrowGroundRingInner = new THREE.Mesh(new THREE.RingGeometry(0.17, 0.26, 32), arrowRingMat);
+    arrowGroundRingInner.rotation.x = -Math.PI / 2;
+    arrowGroundRingInner.position.y = 0.04;
+    targetArrowGroup.add(arrowGroundRingInner);
+
     const arrowHitMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.72, 0.72, 2.5, 16),
+      new THREE.CylinderGeometry(0.85, 0.85, 2.6, 16),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
     );
-    arrowHitMesh.position.y = 1.25;
+    arrowHitMesh.position.y = 1.3;
     targetArrowGroup.add(arrowHitMesh);
 
     targetArrowGroup.visible = false;
@@ -503,47 +588,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
     const clickableMeshes: Array<{ mesh: THREE.Object3D; racerId: RacerId; baseY: number }> = [];
     let hoveredMesh: THREE.Object3D | null = null;
 
-    // Dedicated 3D Wooden & Felt Dice Tray (cleanly separated from Z-Crystals & board!)
-    const TRAY_X = 7.65;
-    const TRAY_Z = 4.45;
-    const TRAY_W = 2.65;
-    const TRAY_D = 2.35;
-    const TRAY_FLOOR_Y = 0.09;
-    const DIE_HALF = 0.44;
-
-    const trayGroup = new THREE.Group();
-    trayGroup.position.set(TRAY_X, 0, TRAY_Z);
-
-    const woodMat = new THREE.MeshStandardMaterial({ color: '#78350F', roughness: 0.58, metalness: 0.08 });
-    const feltMat = new THREE.MeshStandardMaterial({ color: '#065F46', roughness: 0.96, metalness: 0.0 });
-
-    const trayFloor = new THREE.Mesh(new THREE.BoxGeometry(TRAY_W, TRAY_FLOOR_Y, TRAY_D), feltMat);
-    trayFloor.position.y = TRAY_FLOOR_Y / 2;
-    trayFloor.receiveShadow = true;
-    trayGroup.add(trayFloor);
-
-    const wallH = 0.26;
-    const wallT = 0.16;
-    const northWall = new THREE.Mesh(new THREE.BoxGeometry(TRAY_W + wallT * 2, wallH, wallT), woodMat);
-    northWall.position.set(0, wallH / 2, -TRAY_D / 2 - wallT / 2);
-    northWall.castShadow = true;
-    northWall.receiveShadow = true;
-    trayGroup.add(northWall);
-
-    const southWall = northWall.clone();
-    southWall.position.z = TRAY_D / 2 + wallT / 2;
-    trayGroup.add(southWall);
-
-    const westWall = new THREE.Mesh(new THREE.BoxGeometry(wallT, wallH, TRAY_D), woodMat);
-    westWall.position.set(-TRAY_W / 2 - wallT / 2, wallH / 2, 0);
-    westWall.castShadow = true;
-    westWall.receiveShadow = true;
-    trayGroup.add(westWall);
-
-    const eastWall = westWall.clone();
-    eastWall.position.x = TRAY_W / 2 + wallT / 2;
-    trayGroup.add(eastWall);
-
+    // 3D Tabletop Die — rolls freely anywhere on the table (no tray, collision detection only)
     const dieReadyRing = new THREE.Mesh(
       new THREE.RingGeometry(0.56, 0.76, 28),
       new THREE.MeshBasicMaterial({
@@ -554,11 +599,9 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
       })
     );
     dieReadyRing.rotation.x = -Math.PI / 2;
-    dieReadyRing.position.set(0, TRAY_FLOOR_Y + 0.015, 0);
+    dieReadyRing.position.set(DIE_REST_X, 0.025, DIE_REST_Z);
     dieReadyRing.visible = false;
-    trayGroup.add(dieReadyRing);
-
-    scene.add(trayGroup);
+    scene.add(dieReadyRing);
 
     // Realistic Rounded-Edge Clearcoat Acrylic 3D Die with Recessed Pips
     const makeDieMaterials = (color: string) =>
@@ -577,32 +620,48 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
 
     const dieGeo = new RoundedBoxGeometry(DIE_HALF * 2, DIE_HALF * 2, DIE_HALF * 2, 4, 0.11);
     const tableDie = new THREE.Mesh(dieGeo, makeDieMaterials('#7C3AED'));
-    tableDie.position.set(TRAY_X, TRAY_FLOOR_Y + DIE_HALF, TRAY_Z);
+    tableDie.position.set(DIE_REST_X, DIE_HALF, DIE_REST_Z);
     tableDie.castShadow = true;
     tableDie.receiveShadow = true;
     scene.add(tableDie);
 
-    // Rigid-body-style damped gravity, wall-bounce, friction & quaternion SLERP settle state
+    // Rigid-body die physics state (impulse contact solver + rolling resistance + settle)
     const dieAnim = {
       active: false,
       awaitingServerValue: false,
       elapsed: 0,
-      settleStart: 0.98,
-      duration: 1.48,
-      pos: new THREE.Vector3(TRAY_X, TRAY_FLOOR_Y + DIE_HALF, TRAY_Z),
+      pos: new THREE.Vector3(DIE_REST_X, DIE_HALF, DIE_REST_Z),
       vel: new THREE.Vector3(),
       angVel: new THREE.Vector3(),
       quat: new THREE.Quaternion(),
-      settleQuat: new THREE.Quaternion(),
       targetQuat: new THREE.Quaternion(),
+      settleStartQuat: new THREE.Quaternion(),
+      faceLocked: false,
+      resting: false,
+      restTime: 0,
+      settleElapsed: 0,
+      settleDuration: 0.34,
+      soundCd: 0,
       bounces: 0,
     };
+    const _dieInvQuat = new THREE.Quaternion();
+    const _dieLocal = new THREE.Vector3();
+    const _dieR = new THREE.Vector3();
+    const _dieVContact = new THREE.Vector3();
+    const _dieJ = new THREE.Vector3();
+    const _dieCorner = new THREE.Vector3();
+    const _dieOmega = new THREE.Vector3();
+    const _dieAxis = new THREE.Vector3();
+    const _dieQuatStep = new THREE.Quaternion();
+    const _dieEuler = new THREE.Euler();
+    const _dieCornerSigns: Array<[number, number, number]> = [];
+    for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) _dieCornerSigns.push([sx, sy, sz]);
 
     // Tactile manual grab-and-toss state for the 3D Die
     const dieDrag = {
       active: false,
-      pos: new THREE.Vector3(TRAY_X, TRAY_FLOOR_Y + DIE_HALF, TRAY_Z),
-      samples: [] as Array<{ x: number; z: number; t: number }>,
+      pos: new THREE.Vector3(DIE_REST_X, DIE_DRAG_HEIGHT, DIE_REST_Z),
+      samples: [] as Array<{ x: number; y: number; z: number; t: number }>,
     };
 
     // Tactile manual grab-and-place state for the player's 3D Pokémon Standee
@@ -627,34 +686,61 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
       dieAnim.targetQuat.copy(qYaw).multiply(qFace);
     };
 
+    /** Ground height under the die: board top when over the board, otherwise the grass tabletop */
+    const dieGroundYAt = (x: number, z: number): number => {
+      const onBoard = Math.abs(x) <= BOARD_W / 2 && Math.abs(z - BOARD_CENTER_Z) <= BOARD_D / 2;
+      return onBoard ? BOARD_H : 0;
+    };
+
+    const startDieSettle = () => {
+      dieAnim.settleStartQuat.copy(dieAnim.quat);
+      dieAnim.settleElapsed = 0;
+      dieAnim.resting = true;
+    };
+
+    const clampToTable = (pos: THREE.Vector3) => {
+      const rx = pos.x - TABLE_RIM_CENTER.x;
+      const rz = pos.z - TABLE_RIM_CENTER.z;
+      const radial = Math.hypot(rx, rz);
+      const maxRadial = TABLE_RIM_RADIUS - DIE_HALF * 1.6;
+      if (radial > maxRadial) {
+        pos.x = TABLE_RIM_CENTER.x + (rx / radial) * maxRadial;
+        pos.z = TABLE_RIM_CENTER.z + (rz / radial) * maxRadial;
+      }
+    };
+
     const launchManualDieToss = (
       releasePos: THREE.Vector3,
       throwVelX: number,
+      throwVelY: number,
       throwVelZ: number,
       color: string
     ) => {
       tableDie.material = makeDieMaterials(color);
       dieAnim.active = true;
       dieAnim.awaitingServerValue = true;
+      dieAnim.faceLocked = false;
+      dieAnim.resting = false;
+      dieAnim.restTime = 0;
       dieAnim.elapsed = 0;
       dieAnim.bounces = 0;
       dieAnim.pos.copy(releasePos);
-      // Clamp release horizontally over tray so the die always lands inside the tray
-      dieAnim.pos.x = Math.max(TRAY_X - 1.1, Math.min(TRAY_X + 1.1, dieAnim.pos.x));
-      dieAnim.pos.z = Math.max(TRAY_Z - 0.95, Math.min(TRAY_Z + 0.95, dieAnim.pos.z));
-      dieAnim.pos.y = Math.max(TRAY_FLOOR_Y + DIE_HALF + 1.35, releasePos.y);
+      clampToTable(dieAnim.pos);
+      dieAnim.pos.y = Math.max(dieAnim.pos.y, dieGroundYAt(dieAnim.pos.x, dieAnim.pos.z) + DIE_HALF + 0.8);
 
-      const speed = Math.hypot(throwVelX, throwVelZ);
-      const vx = speed > 0.35 ? Math.max(-5.5, Math.min(5.5, throwVelX)) : (Math.random() - 0.5) * 2.2;
-      const vz = speed > 0.35 ? Math.max(-5.5, Math.min(5.5, throwVelZ)) : (Math.random() - 0.5) * 2.2;
-      dieAnim.vel.set(vx, 0.8 + Math.min(1.6, speed * 0.22), vz);
+      const vx = Math.max(-9, Math.min(9, throwVelX));
+      const vz = Math.max(-9, Math.min(9, throwVelZ));
+      const vy = Math.max(0.4, Math.min(6.5, throwVelY));
+      dieAnim.vel.set(vx, vy, vz);
+
+      // Natural tumble + rolling spin matching the throw direction (ω = n × v / r)
       dieAnim.angVel.set(
-        9.5 + Math.abs(vz) * 1.6 + Math.random() * 4.0,
-        7.5 + Math.random() * 4.0,
-        9.0 + Math.abs(vx) * 1.6 + Math.random() * 4.0
+        vz / DIE_HALF + (Math.random() - 0.5) * 9,
+        (Math.random() - 0.5) * 7,
+        -vx / DIE_HALF + (Math.random() - 0.5) * 9
       );
       dieAnim.quat.copy(tableDie.quaternion);
-      dieAnim.settleQuat.copy(dieAnim.quat);
+      dieAnim.faceLocked = false;
       setDieTargetFace(1);
     };
 
@@ -663,34 +749,213 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
       if (dieAnim.active && dieAnim.awaitingServerValue) {
         tableDie.material = makeDieMaterials(color);
         setDieTargetFace(value);
+        dieAnim.faceLocked = true;
         dieAnim.awaitingServerValue = false;
+        if (dieAnim.resting) {
+          startDieSettle();
+        }
         return;
       }
+      // Server-driven / opponent / quick-toss roll: drop the die near table front-center and let it tumble
       tableDie.material = makeDieMaterials(color);
       dieAnim.active = true;
       dieAnim.awaitingServerValue = false;
+      dieAnim.faceLocked = true;
+      dieAnim.resting = false;
+      dieAnim.restTime = 0;
       dieAnim.elapsed = 0;
       dieAnim.bounces = 0;
       dieAnim.pos.set(
-        TRAY_X - 0.62 + (Math.random() - 0.5) * 0.25,
-        TRAY_FLOOR_Y + DIE_HALF + 2.35,
-        TRAY_Z + 0.52 + (Math.random() - 0.5) * 0.25
+        -1.2 + (Math.random() - 0.5) * 1.6,
+        DIE_HALF + 2.6,
+        4.6 + (Math.random() - 0.5) * 1.2
       );
+      clampToTable(dieAnim.pos);
       dieAnim.vel.set(
-        1.55 + Math.random() * 0.7,
-        0.95 + Math.random() * 0.35,
-        -1.35 + (Math.random() - 0.5) * 0.7
+        1.4 + Math.random() * 1.2,
+        0.6 + Math.random() * 0.6,
+        -2.1 + (Math.random() - 0.5) * 1.2
       );
       dieAnim.angVel.set(
-        10.5 + Math.random() * 4.5,
-        8.2 + Math.random() * 4.0,
-        9.4 + Math.random() * 4.5
+        8.5 + Math.random() * 5.0,
+        6.5 + Math.random() * 4.0,
+        8.0 + Math.random() * 5.0
       );
       dieAnim.quat.setFromEuler(
         new THREE.Euler(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI)
       );
       setDieTargetFace(value);
-      dieAnim.settleQuat.copy(dieAnim.quat);
+    };
+
+    /**
+     * Rigid-body dice simulation: gravity, 8-corner contact impulses against the tabletop/board
+     * (restitution + Coulomb friction), board edge & table rim collisions, rolling resistance,
+     * then a short settle into the server-rolled face-up orientation.
+     */
+    const stepDiePhysics = (dt: number) => {
+      let remaining = dt;
+      while (remaining > 1e-6) {
+        const h = Math.min(DIE_STEP, remaining);
+        remaining -= h;
+        dieAnim.elapsed += h;
+        if (dieAnim.soundCd > 0) dieAnim.soundCd -= h;
+
+        if (dieAnim.resting) {
+          if (!dieAnim.faceLocked) break; // wait for server value
+          dieAnim.settleElapsed += h;
+          const t = Math.min(1, dieAnim.settleElapsed / dieAnim.settleDuration);
+          const ease = 1 - Math.pow(1 - t, 3);
+          dieAnim.quat.copy(dieAnim.settleStartQuat).slerp(dieAnim.targetQuat, ease);
+          dieAnim.pos.y = dieGroundYAt(dieAnim.pos.x, dieAnim.pos.z) + DIE_HALF;
+          if (t >= 1) {
+            dieAnim.quat.copy(dieAnim.targetQuat);
+            dieAnim.active = false;
+            dieAnim.resting = false;
+            tableDie.position.copy(dieAnim.pos);
+            tableDie.quaternion.copy(dieAnim.quat);
+            sfx.dieSettle();
+            spawnLandingSparks(dieAnim.pos, '#FDE047', 8);
+            break;
+          }
+          continue;
+        }
+
+        // Gravity
+        dieAnim.vel.y -= DIE_GRAVITY * h;
+        dieAnim.pos.addScaledVector(dieAnim.vel, h);
+
+        // Circular wooden table rim boundary
+        const rx = dieAnim.pos.x - TABLE_RIM_CENTER.x;
+        const rz = dieAnim.pos.z - TABLE_RIM_CENTER.z;
+        const radial = Math.hypot(rx, rz);
+        const maxRadial = TABLE_RIM_RADIUS - DIE_HALF * 0.8;
+        if (radial > maxRadial) {
+          const nx = rx / radial;
+          const nz = rz / radial;
+          dieAnim.pos.x = TABLE_RIM_CENTER.x + nx * maxRadial;
+          dieAnim.pos.z = TABLE_RIM_CENTER.z + nz * maxRadial;
+          const vn = dieAnim.vel.x * nx + dieAnim.vel.z * nz;
+          if (vn > 0) {
+            dieAnim.vel.x -= 1.45 * vn * nx;
+            dieAnim.vel.z -= 1.45 * vn * nz;
+            if (dieAnim.soundCd <= 0 && vn > 0.4) {
+              sfx.dieBounce(Math.min(1, vn / 5));
+              dieAnim.soundCd = 0.07;
+            }
+          }
+        }
+
+        // Board side collision: only when the die is beside the board (bottom meaningfully below
+        // the board top) so it can still roll freely across the board's top surface and off its edge.
+        const groundHere = dieGroundYAt(dieAnim.pos.x, dieAnim.pos.z);
+        if (groundHere === 0 && dieAnim.pos.y - DIE_HALF < BOARD_H - 0.12) {
+          const halfBW = BOARD_W / 2;
+          const halfBD = BOARD_D / 2;
+          const margin = DIE_HALF * 0.7;
+          const bx = Math.abs(dieAnim.pos.x);
+          const bz = Math.abs(dieAnim.pos.z - BOARD_CENTER_Z);
+          const penX = halfBW + margin - bx;
+          const penZ = halfBD + margin - bz;
+          if (penX > 0 && penZ > 0) {
+            if (penX < penZ) {
+              const side = dieAnim.pos.x >= 0 ? 1 : -1;
+              dieAnim.pos.x = side * (halfBW + margin);
+              if (dieAnim.vel.x * side < 0) dieAnim.vel.x = -dieAnim.vel.x * 0.42;
+            } else {
+              const side = dieAnim.pos.z - BOARD_CENTER_Z >= 0 ? 1 : -1;
+              dieAnim.pos.z = BOARD_CENTER_Z + side * (halfBD + margin);
+              if (dieAnim.vel.z * side < 0) dieAnim.vel.z = -dieAnim.vel.z * 0.42;
+            }
+          }
+        }
+
+        // 8-corner contact impulses against ground plane (grass y=0 or board top y=BOARD_H)
+        let maxPenetration = 0;
+        let grounded = false;
+        for (const [sx, sy, sz] of _dieCornerSigns) {
+          _dieLocal.set(sx * DIE_CORNER, sy * DIE_CORNER, sz * DIE_CORNER).applyQuaternion(dieAnim.quat);
+          _dieCorner.copy(dieAnim.pos).add(_dieLocal);
+          const gy = dieGroundYAt(_dieCorner.x, _dieCorner.z);
+          if (_dieCorner.y >= gy) continue;
+          grounded = true;
+          const pen = gy - _dieCorner.y;
+          if (pen > maxPenetration) maxPenetration = pen;
+
+          _dieVContact.crossVectors(dieAnim.angVel, _dieLocal).add(dieAnim.vel);
+          const vn = _dieVContact.y;
+          if (vn < 0) {
+            // Normal impulse (r × n, n = (0,1,0))
+            _dieR.set(-_dieLocal.z, 0, _dieLocal.x);
+            const kn = 1 + _dieR.dot(_dieR) * DIE_INV_INERTIA;
+            const e = Math.abs(vn) > 0.8 ? DIE_RESTITUTION : 0;
+            const jn = (-(1 + e) * vn) / kn;
+            _dieJ.set(0, jn, 0);
+            dieAnim.vel.add(_dieJ);
+            _dieOmega.crossVectors(_dieLocal, _dieJ).multiplyScalar(DIE_INV_INERTIA);
+            dieAnim.angVel.add(_dieOmega);
+
+            // Coulomb friction impulse (r × t)
+            _dieVContact.crossVectors(dieAnim.angVel, _dieLocal).add(dieAnim.vel);
+            const vtx = _dieVContact.x;
+            const vtz = _dieVContact.z;
+            const vtLen = Math.hypot(vtx, vtz);
+            if (vtLen > 1e-4) {
+              const tx = -vtx / vtLen;
+              const tz = -vtz / vtLen;
+              _dieR.set(_dieLocal.y * tz, _dieLocal.z * tx - _dieLocal.x * tz, -_dieLocal.y * tx);
+              const kt = 1 + _dieR.dot(_dieR) * DIE_INV_INERTIA;
+              const jt = Math.min(vtLen / kt, DIE_FRICTION * jn);
+              _dieJ.set(tx * jt, 0, tz * jt);
+              dieAnim.vel.add(_dieJ);
+              _dieOmega.crossVectors(_dieLocal, _dieJ).multiplyScalar(DIE_INV_INERTIA);
+              dieAnim.angVel.add(_dieOmega);
+            }
+
+            if (jn > 0.35 && dieAnim.soundCd <= 0) {
+              sfx.dieBounce(Math.min(1, jn / 2.2));
+              dieAnim.soundCd = 0.06;
+            }
+          }
+        }
+        if (maxPenetration > 0) dieAnim.pos.y += maxPenetration;
+
+        // Rolling resistance / air drag
+        if (grounded) {
+          dieAnim.vel.x *= Math.exp(-0.55 * h);
+          dieAnim.vel.z *= Math.exp(-0.55 * h);
+          dieAnim.angVel.x *= Math.exp(-1.45 * h);
+          dieAnim.angVel.z *= Math.exp(-1.45 * h);
+          dieAnim.angVel.y *= Math.exp(-2.4 * h);
+        } else {
+          dieAnim.angVel.multiplyScalar(Math.exp(-0.06 * h));
+        }
+
+        // Integrate orientation
+        const spin = dieAnim.angVel.length();
+        if (spin > 1e-5) {
+          _dieAxis.copy(dieAnim.angVel).multiplyScalar(1 / spin);
+          _dieQuatStep.setFromAxisAngle(_dieAxis, spin * h);
+          dieAnim.quat.premultiply(_dieQuatStep).normalize();
+        }
+
+        // Rest detection
+        const restGround = dieGroundYAt(dieAnim.pos.x, dieAnim.pos.z);
+        const inContact = grounded || dieAnim.pos.y <= restGround + DIE_HALF + 0.02;
+        if (inContact && dieAnim.vel.lengthSq() < 0.03 && dieAnim.angVel.lengthSq() < 0.25) {
+          dieAnim.restTime += h;
+        } else {
+          dieAnim.restTime = 0;
+        }
+        if (dieAnim.restTime > 0.18 || dieAnim.elapsed > 7) {
+          dieAnim.vel.set(0, 0, 0);
+          dieAnim.angVel.set(0, 0, 0);
+          dieAnim.pos.y = dieGroundYAt(dieAnim.pos.x, dieAnim.pos.z) + DIE_HALF;
+          startDieSettle();
+        }
+      }
+
+      tableDie.position.copy(dieAnim.pos);
+      tableDie.quaternion.copy(dieAnim.quat);
     };
 
     // Camera transition target
@@ -754,7 +1019,8 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
 
       let justRolled = false;
       if (st.lastDieRoll) {
-        const rollKey = `${st.raceNumber}:${st.lastDieRoll.racerInstanceId}:${st.lastDieRoll.value}:${st.log.length}`;
+        const lastLogId = st.log[st.log.length - 1]?.id ?? '';
+        const rollKey = `${st.raceNumber}:${st.lastDieRoll.racerInstanceId}:${st.lastDieRoll.value}:${lastLogId}`;
         if (rollKey !== lastRollKeyRef.current) {
           lastRollKeyRef.current = rollKey;
           const roller = st.players.find((p) => p.id === st.lastDieRoll!.playerId);
@@ -1001,7 +1267,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
     // 10. Raycasting for Manual 3D Die Grab-and-Toss, Standee Grab-and-Place & Card Inspect
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
-    const dieDragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(TRAY_FLOOR_Y + DIE_HALF + 1.85));
+    const dieDragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -DIE_DRAG_HEIGHT);
     const boardDragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(BOARD_H + 0.05));
     const dragHitPt = new THREE.Vector3();
     let downX = 0;
@@ -1032,14 +1298,21 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
 
       // A) Grab 3D Die to manually shake & toss when it's our turn to roll!
       if (canRollRef.current && !dieAnim.active && !dieDrag.active) {
-        const dieHits = raycaster.intersectObjects([tableDie, trayFloor], false);
+        const dieHits = raycaster.intersectObject(tableDie, false);
         if (dieHits.length > 0) {
           dieDrag.active = true;
           controls.enabled = false;
-          dieDrag.pos.set(tableDie.position.x, TRAY_FLOOR_Y + DIE_HALF + 1.85, tableDie.position.z);
-          dieDrag.samples = [{ x: dieDrag.pos.x, z: dieDrag.pos.z, t: performance.now() }];
+          dieDrag.pos.set(tableDie.position.x, DIE_DRAG_HEIGHT, tableDie.position.z);
+          dieDrag.samples = [
+            { x: dieDrag.pos.x, y: dieDrag.pos.y, z: dieDrag.pos.z, t: performance.now() },
+          ];
           sfx.click();
           renderer.domElement.style.cursor = 'grabbing';
+          try {
+            renderer.domElement.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore unsupported capture
+          }
           return;
         }
       }
@@ -1081,6 +1354,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
         const now = performance.now();
         const recent = dieDrag.samples.filter((s) => now - s.t <= 140);
         let vx = 0;
+        let vy = 0;
         let vz = 0;
         if (recent.length >= 2) {
           const first = recent[0];
@@ -1088,10 +1362,11 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
           const dtSec = Math.max(0.02, (last.t - first.t) / 1000);
           vx = (last.x - first.x) / dtSec;
           vz = (last.z - first.z) / dtSec;
+          vy = Math.max(0, (last.y - first.y) / dtSec);
         }
         const st = stateRef.current;
         const me = st?.players.find((p) => p.id === viewerIdRef.current);
-        launchManualDieToss(dieDrag.pos, vx * 0.72, vz * 0.72, me?.color ?? '#7C3AED');
+        launchManualDieToss(dieDrag.pos, vx * 0.85, vy * 0.45 + 1.2, vz * 0.85, me?.color ?? '#7C3AED');
         manualRollRef.current?.();
         return;
       }
@@ -1146,7 +1421,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
       // Quick tap directly on 3D Target Arrow also places the piece (accessibility/touch fallback)
       const manualChoice = getMyManualMoveChoice();
       if (manualChoice && manualChoice.manualMoveTargetSpace !== undefined && targetArrowGroup.visible) {
-        const arrowHits = raycaster.intersectObjects([arrowHitMesh, arrowCone, arrowShaft], false);
+        const arrowHits = raycaster.intersectObjects([arrowHitMesh, arrowMesh], false);
         if (arrowHits.length > 0) {
           const myActor = standees.get(manualChoice.racerInstanceId);
           const st = stateRef.current!;
@@ -1185,16 +1460,16 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
         if (raycaster.ray.intersectPlane(dieDragPlane, dragHitPt)) {
           const prevX = dieDrag.pos.x;
           const prevZ = dieDrag.pos.z;
-          // Keep grabbed die within generous airspace above tray
-          dieDrag.pos.x = Math.max(TRAY_X - 1.5, Math.min(TRAY_X + 1.5, dragHitPt.x));
-          dieDrag.pos.z = Math.max(TRAY_Z - 1.35, Math.min(TRAY_Z + 1.35, dragHitPt.z));
-          dieDrag.pos.y = TRAY_FLOOR_Y + DIE_HALF + 1.85;
+          // Die can be shaken anywhere above the tabletop
+          dieDrag.pos.x = Math.max(TABLE_RIM_CENTER.x - TABLE_RIM_RADIUS * 0.85, Math.min(TABLE_RIM_CENTER.x + TABLE_RIM_RADIUS * 0.85, dragHitPt.x));
+          dieDrag.pos.z = Math.max(TABLE_RIM_CENTER.z - TABLE_RIM_RADIUS * 0.85, Math.min(TABLE_RIM_CENTER.z + TABLE_RIM_RADIUS * 0.85, dragHitPt.z));
+          dieDrag.pos.y = DIE_DRAG_HEIGHT;
           const dx = dieDrag.pos.x - prevX;
           const dz = dieDrag.pos.z - prevZ;
           tableDie.rotation.x += dz * 2.2;
           tableDie.rotation.z -= dx * 2.2;
           const now = performance.now();
-          dieDrag.samples.push({ x: dieDrag.pos.x, z: dieDrag.pos.z, t: now });
+          dieDrag.samples.push({ x: dieDrag.pos.x, y: dieDrag.pos.y, z: dieDrag.pos.z, t: now });
           if (dieDrag.samples.length > 10) dieDrag.samples.shift();
         }
         renderer.domElement.style.cursor = 'grabbing';
@@ -1220,7 +1495,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
 
       // Hover feedback for grabbable Die, grabbable Standee, 3D Target Arrow, or inspectable Cards
       if (canRollRef.current && !dieAnim.active) {
-        const dieHits = raycaster.intersectObjects([tableDie, trayFloor], false);
+        const dieHits = raycaster.intersectObject(tableDie, false);
         if (dieHits.length > 0) {
           hoveredMesh = tableDie;
           renderer.domElement.style.cursor = 'grab';
@@ -1240,7 +1515,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
           }
         }
         if (targetArrowGroup.visible) {
-          const aHits = raycaster.intersectObjects([arrowHitMesh, arrowCone], false);
+          const aHits = raycaster.intersectObjects([arrowHitMesh, arrowMesh], false);
           if (aHits.length > 0) {
             hoveredMesh = null;
             renderer.domElement.style.cursor = 'pointer';
@@ -1305,31 +1580,42 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
         activeRing.scale.set(s, s, 1);
       }
 
-      // Die tray grab-to-roll ready pulse
+      // Die grab-to-roll ready pulse (follows the die wherever it came to rest)
       const showDieReady = canRollRef.current && !dieAnim.active && !dieDrag.active;
       dieReadyRing.visible = showDieReady;
       if (showDieReady) {
+        dieReadyRing.position.set(
+          tableDie.position.x,
+          dieGroundYAt(tableDie.position.x, tableDie.position.z) + 0.025,
+          tableDie.position.z
+        );
         const ds = 1 + Math.sin(elapsed * 4.8) * 0.12;
         dieReadyRing.scale.set(ds, ds, 1);
       }
 
-      // 3D Target Arrow Beacon (shown ONLY after the die stops when human must place their piece!)
+      // 3D Extruded Target Arrow Beacon (shown ONLY after the die stops when human must place their piece!)
       const mc = getMyManualMoveChoice();
       if (mc && mc.manualMoveTargetSpace !== undefined && stNow) {
         const dest = spaceToWorld(stNow.currentTrack, mc.manualMoveTargetSpace);
         targetArrowGroup.visible = true;
         targetArrowGroup.position.set(dest.x, BOARD_H, dest.z);
         const bob = Math.sin(elapsed * 5.4) * 0.22;
-        arrowCone.position.y = 1.45 + bob;
-        arrowShaft.position.y = 2.08 + bob;
-        arrowCone.rotation.y = elapsed * 2.2;
+        arrowMesh.position.y = 0.34 + bob;
+        arrowInlay.position.y = 0.34 + arrowInlayOffsetY + bob;
+        arrowMesh.rotation.y = Math.sin(elapsed * 1.6) * 0.22;
+        arrowInlay.rotation.y = arrowMesh.rotation.y;
         const ringScale = standeeDrag.inSnapZone
           ? 1.25 + Math.sin(elapsed * 12) * 0.08
           : 1 + Math.sin(elapsed * 4.5) * 0.12;
         arrowGroundRing.scale.set(ringScale, ringScale, 1);
+        arrowGroundRingInner.scale.set(ringScale, ringScale, 1);
+        arrowGlowDisc.scale.set(ringScale, ringScale, 1);
         arrowMat.color.set(standeeDrag.inSnapZone ? '#22C55E' : '#FACC15');
-        arrowMat.emissive.set(standeeDrag.inSnapZone ? '#15803D' : '#CA8A04');
+        arrowMat.emissive.set(standeeDrag.inSnapZone ? '#15803D' : '#B45309');
+        arrowInlayMat.color.set(standeeDrag.inSnapZone ? '#DCFCE7' : '#FFFBEB');
+        arrowInlayMat.emissive.set(standeeDrag.inSnapZone ? '#4ADE80' : '#FDE047');
         arrowRingMat.color.set(standeeDrag.inSnapZone ? '#4ADE80' : '#FDE047');
+        arrowGlowMat.color.set(standeeDrag.inSnapZone ? '#4ADE80' : '#FDE047');
       } else {
         targetArrowGroup.visible = false;
       }
@@ -1444,81 +1730,9 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
         sp.mesh.scale.setScalar(alpha);
       }
 
-      // Animate realistic 3D Tabletop Die (gravity, restitution bounces, felt tray walls, friction & quaternion SLERP)
+      // Animate realistic 3D Tabletop Die (rigid-body corner-impulse physics across the whole tabletop)
       if (dieAnim.active) {
-        dieAnim.elapsed += dt;
-        const g = 23.5;
-        const floorY = TRAY_FLOOR_Y + DIE_HALF;
-        const minX = TRAY_X - TRAY_W / 2 + DIE_HALF + 0.08;
-        const maxX = TRAY_X + TRAY_W / 2 - DIE_HALF - 0.08;
-        const minZ = TRAY_Z - TRAY_D / 2 + DIE_HALF + 0.08;
-        const maxZ = TRAY_Z + TRAY_D / 2 - DIE_HALF - 0.08;
-
-        dieAnim.vel.y -= g * dt;
-        dieAnim.pos.addScaledVector(dieAnim.vel, dt);
-
-        // Floor bounce with realistic felt restitution decay
-        if (dieAnim.pos.y <= floorY) {
-          dieAnim.pos.y = floorY;
-          if (Math.abs(dieAnim.vel.y) > 0.75) {
-            const impact = Math.min(1, Math.abs(dieAnim.vel.y) / 9.0);
-            dieAnim.vel.y = -dieAnim.vel.y * 0.48;
-            dieAnim.vel.x *= 0.66;
-            dieAnim.vel.z *= 0.66;
-            dieAnim.angVel.multiplyScalar(0.58);
-            dieAnim.bounces += 1;
-            sfx.dieBounce(impact);
-          } else {
-            dieAnim.vel.y = 0;
-            dieAnim.vel.x *= Math.pow(0.08, dt);
-            dieAnim.vel.z *= Math.pow(0.08, dt);
-            dieAnim.angVel.multiplyScalar(Math.pow(0.12, dt));
-          }
-        }
-
-        // Tray inner wooden wall rebounds (keeps die strictly inside tray!)
-        if (dieAnim.pos.x < minX) {
-          dieAnim.pos.x = minX;
-          dieAnim.vel.x = Math.abs(dieAnim.vel.x) * 0.55;
-          sfx.dieBounce(0.35);
-        } else if (dieAnim.pos.x > maxX) {
-          dieAnim.pos.x = maxX;
-          dieAnim.vel.x = -Math.abs(dieAnim.vel.x) * 0.55;
-          sfx.dieBounce(0.35);
-        }
-        if (dieAnim.pos.z < minZ) {
-          dieAnim.pos.z = minZ;
-          dieAnim.vel.z = Math.abs(dieAnim.vel.z) * 0.55;
-          sfx.dieBounce(0.35);
-        } else if (dieAnim.pos.z > maxZ) {
-          dieAnim.pos.z = maxZ;
-          dieAnim.vel.z = -Math.abs(dieAnim.vel.z) * 0.55;
-          sfx.dieBounce(0.35);
-        }
-
-        tableDie.position.copy(dieAnim.pos);
-
-        if (dieAnim.elapsed < dieAnim.settleStart) {
-          const dRot = new THREE.Quaternion().setFromEuler(
-            new THREE.Euler(dieAnim.angVel.x * dt, dieAnim.angVel.y * dt, dieAnim.angVel.z * dt)
-          );
-          dieAnim.quat.premultiply(dRot).normalize();
-          tableDie.quaternion.copy(dieAnim.quat);
-          dieAnim.settleQuat.copy(dieAnim.quat);
-        } else {
-          const st = Math.min(1, (dieAnim.elapsed - dieAnim.settleStart) / (dieAnim.duration - dieAnim.settleStart));
-          const ease = 1 - Math.pow(1 - st, 3);
-          tableDie.quaternion.copy(dieAnim.settleQuat).slerp(dieAnim.targetQuat, ease);
-        }
-
-        if (dieAnim.elapsed >= dieAnim.duration) {
-          dieAnim.pos.y = floorY;
-          tableDie.position.copy(dieAnim.pos);
-          tableDie.quaternion.copy(dieAnim.targetQuat);
-          sfx.dieSettle();
-          spawnLandingSparks(dieAnim.pos, '#FDE047', 8);
-          dieAnim.active = false;
-        }
+        stepDiePhysics(dt);
       }
 
       landmarkRig?.update(elapsed, dt);
