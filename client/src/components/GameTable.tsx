@@ -1,24 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   RACERS,
   TRACKS,
-  racersPerRaceForPlayer,
   type ChatMessage,
   type GameAction,
   type PublicGameState,
   type RacerId,
 } from '@magic-athlete-pokemon/shared';
-import { DraftBoard } from './DraftBoard';
-import { TrackBoard } from './TrackBoard';
+import { TabletopCanvas, type CameraPreset } from '../three/TabletopCanvas';
 import { RacerCard } from './RacerCard';
+import { DraftBoard } from './DraftBoard';
 import { ChatPanel } from './ChatPanel';
-import { VoiceBar } from './VoiceBar';
-import { Dice3D } from './Dice3D';
 import { ConfettiOverlay } from './ConfettiOverlay';
-import { Tooltip } from './Tooltip';
-import { getAvatarIcon } from '../lib/profile';
-import { isSfxMuted, sfx, toggleSfxMute } from '../lib/sound';
-import { useVoiceChat } from '../lib/voice';
+import { isSfxMuted, toggleSfxMute } from '../lib/sound';
 
 interface GameTableProps {
   state: PublicGameState;
@@ -31,9 +25,7 @@ interface GameTableProps {
   onOpenRules: () => void;
 }
 
-type MobileTab = 'track' | 'standings' | 'chat';
-
-export function GameTable({
+export const GameTable: React.FC<GameTableProps> = ({
   state,
   myPlayerId,
   chat,
@@ -42,690 +34,436 @@ export function GameTable({
   onSendChat,
   onLeaveRoom,
   onOpenRules,
-}: GameTableProps) {
-  const [selectedPicks, setSelectedPicks] = useState<RacerId[]>([]);
-  const [muted, setMuted] = useState(isSfxMuted());
-  const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
-  const [confettiKey, setConfettiKey] = useState(0);
-  const [confettiGrand, setConfettiGrand] = useState(false);
-  const [mobileTab, setMobileTab] = useState<MobileTab>('track');
+}) => {
+  const [cameraPreset, setCameraPreset] = useState<CameraPreset>('table');
+  const [inspectedRacer, setInspectedRacer] = useState<RacerId | null>(null);
+  const [feedOpen, setFeedOpen] = useState(true);
+  const [muted, setMutedState] = useState(() => isSfxMuted());
+  const [selectedRacePicks, setSelectedRacePicks] = useState<RacerId[]>([]);
 
-  // Compute deterministic roll signature synchronously during render so diceRolling
-  // is IMMEDIATELY true on the exact render a new die roll arrives (zero race condition!)
-  const latestRollLogId = useMemo(() => {
-    for (let i = state.log.length - 1; i >= 0; i--) {
-      if (state.log[i].kind === 'roll') return state.log[i].id;
-    }
-    return state.log[state.log.length - 1]?.id ?? '';
-  }, [state.log]);
-
-  const currentRollSig = state.lastDieRoll
-    ? `${state.raceNumber}:${state.lastDieRoll.racerInstanceId}:${state.lastDieRoll.value}:${latestRollLogId}`
-    : '';
-
-  const [completedRollSig, setCompletedRollSig] = useState<string>(currentRollSig);
-  const [revealedEndKey, setRevealedEndKey] = useState<string>('');
-  const wasRacingRef = useRef<boolean>(state.phase === 'RACING' || state.phase === 'PRE_RACE');
-  const summaryReleaseTimerRef = useRef<number | null>(null);
-
-  const isEndPhase = state.phase === 'RACE_SUMMARY' || state.phase === 'GAME_OVER';
-  const endPhaseKey = isEndPhase ? `${state.phase}:${state.raceNumber}` : '';
-
-  // Hold the summary screen while we finish playing the final 3D dice roll + 2nd-place hop to Finish!
-  const holdingEndSummary = Boolean(
-    isEndPhase && wasRacingRef.current && endPhaseKey !== revealedEndKey,
-  );
-
-  // Synchronously true whenever a brand-new roll hasn't finished tumbling yet
-  const diceRolling = Boolean(
-    (state.phase === 'RACING' || holdingEndSummary) &&
-      currentRollSig &&
-      currentRollSig !== completedRollSig,
-  );
-
-  useEffect(() => {
-    if (state.phase === 'RACING' || state.phase === 'PRE_RACE') {
-      wasRacingRef.current = true;
-      if (summaryReleaseTimerRef.current !== null) {
-        window.clearTimeout(summaryReleaseTimerRef.current);
-        summaryReleaseTimerRef.current = null;
-      }
-    } else if (!isEndPhase) {
-      wasRacingRef.current = false;
-    }
-  }, [state.phase, isEndPhase]);
-
-  useEffect(() => {
-    return () => {
-      if (summaryReleaseTimerRef.current !== null) {
-        window.clearTimeout(summaryReleaseTimerRef.current);
-      }
-    };
-  }, []);
-
-  const voice = useVoiceChat(true);
-
+  const track = TRACKS[state.currentTrack];
   const me = state.players.find((p) => p.id === myPlayerId);
   const isHost = state.hostId === myPlayerId;
-  const neededPicks = racersPerRaceForPlayer(
-    state as unknown as Parameters<typeof racersPerRaceForPlayer>[0],
-  );
+  const activeTurnPlayerId = state.turnOrder[state.currentTurnPlayerIndex];
+  const activeTurnPlayer = state.players.find((p) => p.id === activeTurnPlayerId);
 
-  useEffect(() => {
-    setSelectedPicks([]);
-    if (state.phase !== 'RACING' && !holdingEndSummary) {
-      setCompletedRollSig(currentRollSig);
-    }
-  }, [state.phase, state.raceNumber, currentRollSig, holdingEndSummary]);
-
-  // Countdown timer display
-  useEffect(() => {
-    if (!state.turnDeadlineAt) {
-      setSecondsLeft(null);
-      return;
-    }
-    const update = () => {
-      const rem = Math.max(0, Math.ceil((state.turnDeadlineAt! - Date.now()) / 1000));
-      setSecondsLeft(rem);
-    };
-    update();
-    const id = setInterval(update, 500);
-    return () => clearInterval(id);
-  }, [state.turnDeadlineAt]);
-
-  // Trigger sound effects + grand confetti when the summary / podium screen actually appears
-  useEffect(() => {
-    if (isEndPhase && !holdingEndSummary) {
-      sfx.finish();
-      setConfettiGrand(true);
-      setConfettiKey((k) => k + 1);
-    }
-  }, [isEndPhase, holdingEndSummary]);
-
-  const activePlayerId = state.turnOrder[state.currentTurnPlayerIndex];
-  const activePlayer = state.players.find((p) => p.id === activePlayerId);
-  const activeRacer = state.activeRacers.find(
-    (r) => r.instanceId === state.currentTurnRacerInstanceId,
-  );
-  const isMyTurnToRoll =
-    state.phase === 'RACING' && !state.pendingChoice && activePlayerId === myPlayerId;
   const isMyPendingChoice = state.pendingChoice?.playerId === myPlayerId;
+  const canIRoll =
+    state.phase === 'RACING' && !state.pendingChoice && activeTurnPlayerId === myPlayerId;
 
-  const sortedStandings = [...state.players].sort((a, b) => b.points - a.points);
-  const latestLog = state.log[state.log.length - 1];
+  const requiredPickCount = useMemo(() => {
+    if (state.players.length === 2) return 2;
+    if (state.players.length === 3 && state.settings.doubleRacerThreePlayer) return 2;
+    return 1;
+  }, [state.players.length, state.settings.doubleRacerThreePlayer]);
 
-  const handleRollDie = () => {
-    if (!isMyTurnToRoll || diceRolling) return;
-    onAction({ type: 'ROLL_DIE' });
-  };
+  const myActiveRacers = state.activeRacers.filter((r) => r.ownerId === myPlayerId && !r.eliminated);
+  const sortedStandings = useMemo(
+    () => [...state.players].sort((a, b) => b.points - a.points),
+    [state.players]
+  );
 
-  const togglePick = (rid: RacerId) => {
-    setSelectedPicks((prev) => {
+  const toggleRacePick = (rid: RacerId) => {
+    setSelectedRacePicks((prev) => {
       if (prev.includes(rid)) return prev.filter((x) => x !== rid);
-      if (prev.length >= neededPicks) {
-        return [...prev.slice(1), rid];
-      }
+      if (prev.length >= requiredPickCount) return [...prev.slice(1), rid];
       return [...prev, rid];
     });
   };
 
-  const standingsCard = (
-    <div className="ink-card bg-white rounded-2xl p-3.5 space-y-2">
-      <h3 className="font-display text-xs uppercase tracking-wider border-b-2 border-ink/15 pb-1.5">
-        Championship Standings
-      </h3>
-      {sortedStandings.map((p, idx) => (
-        <div
-          key={p.id}
-          className="flex items-center justify-between gap-2 text-xs py-1 border-b border-ink/10 last:border-b-0"
-        >
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="font-mono font-bold text-ink/50 w-4">{idx + 1}.</span>
-            <span
-              className="w-2.5 h-2.5 rounded-full border border-ink shrink-0"
-              style={{ backgroundColor: p.color }}
-            />
-            <span className="font-bold truncate">
-              {getAvatarIcon(p.avatarId)} {p.name}
-            </span>
-          </div>
-          <div className="flex items-center gap-1 font-mono font-bold shrink-0">
-            {p.goldChips.length > 0 && <span>🥇{p.goldChips.length}</span>}
-            {p.silverChips.length > 0 && <span>🥈{p.silverChips.length}</span>}
-            {p.bronzeChips > 0 && <span>★{p.bronzeChips}</span>}
-            <span className="px-1.5 py-0.5 rounded bg-marigold/40 border border-ink">
-              {p.points}pt
-            </span>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
+  const submitRacePicks = () => {
+    if (selectedRacePicks.length !== requiredPickCount) return;
+    onAction({ type: 'RACE_PICK_SUBMIT', racerIds: selectedRacePicks });
+    setSelectedRacePicks([]);
+  };
+
+  const lastResult = state.raceHistory[state.raceHistory.length - 1];
 
   return (
-    <div className="min-h-dvh flex flex-col pb-safe">
-      <ConfettiOverlay burstKey={confettiKey} grand={confettiGrand} />
-      <div className="h-2 cmyk-stripe border-b-2 border-ink" />
+    <div className="relative h-screen w-screen overflow-hidden">
+      {/* FULL-SCREEN INTERACTIVE THREE.JS 3D TABLETOP */}
+      <TabletopCanvas
+        state={state}
+        viewerId={myPlayerId}
+        cameraPreset={cameraPreset}
+        onInspectRacer={(rid) => setInspectedRacer(rid)}
+      />
 
-      {/* Responsive Top Match Bar */}
-      <header className="bg-white border-b-2 border-ink px-2.5 sm:px-5 py-2">
-        <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
-            <span className="font-display text-sm sm:text-lg tracking-tight truncate">
-              MAGICAL ATHLETE
-            </span>
-            <span className="font-mono text-[11px] sm:text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded bg-paper border-2 border-ink">
-              {state.roomCode}
-            </span>
-            {state.raceNumber > 0 && (
-              <span className="font-mono text-[10px] sm:text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded bg-marigold border-2 border-ink">
-                R{state.raceNumber}/4
-                <span className="hidden sm:inline"> · {TRACKS[state.currentTrack].name}</span>
-              </span>
-            )}
-            {secondsLeft !== null && (
-              <span
-                className={[
-                  'font-mono text-[11px] sm:text-xs font-bold px-1.5 sm:px-2 py-0.5 rounded border-2 border-ink',
-                  secondsLeft <= 10 ? 'bg-vermilion text-white animate-pulse' : 'bg-paper',
-                ].join(' ')}
-              >
-                ⏱{secondsLeft}s
-              </span>
-            )}
-          </div>
+      <ConfettiOverlay burstKey={state.phase === 'GAME_OVER' ? 2 : state.phase === 'RACE_SUMMARY' ? 1 : 0} grand={state.phase === 'GAME_OVER'} />
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
-            <VoiceBar
-              joined={voice.joined}
-              muted={voice.muted}
-              peers={voice.peers}
-              error={voice.error}
-              onJoin={voice.joinVoice}
-              onLeave={voice.leaveVoice}
-              onToggleMute={voice.toggleMute}
-            />
-            <Tooltip content={muted ? 'Unmute sound effects' : 'Mute sound effects'} placement="bottom">
-              <button
-                type="button"
-                onClick={() => setMuted(toggleSfxMute())}
-                className="ink-btn px-2 sm:px-2.5 py-1 rounded-lg bg-white text-xs font-bold"
-              >
-                {muted ? '🔇' : '🔊'}
-              </button>
-            </Tooltip>
-            <button
-              type="button"
-              onClick={onOpenRules}
-              className="ink-btn px-2 sm:px-2.5 py-1 rounded-lg bg-white text-xs font-bold"
-            >
-              📖 <span className="hidden sm:inline">Rules</span>
-            </button>
-            <button
-              type="button"
-              onClick={onLeaveRoom}
-              className="ink-btn px-2 sm:px-2.5 py-1 rounded-lg bg-vermilion text-white text-xs font-bold"
-            >
-              Leave
-            </button>
+      {/* TOP FLOATING HUD BAR */}
+      <header className="pointer-events-none fixed top-0 left-0 right-0 z-20 flex flex-wrap items-center justify-between gap-2 p-3">
+        {/* Island & Round Pill */}
+        <div className="pointer-events-auto flex items-center gap-2 rounded-2xl border-[3px] border-slate-950 bg-white/95 px-3 py-1.5 shadow-[4px_4px_0px_#0f172a] backdrop-blur">
+          <span className="text-xl">{track.badge}</span>
+          <div>
+            <div className="font-display text-sm font-black uppercase leading-tight text-slate-950">
+              {track.name}
+            </div>
+            <div className="text-[11px] font-bold text-slate-600">
+              Race {Math.max(1, state.raceNumber)} / 4 • Room{' '}
+              <span className="font-mono text-slate-950">{state.roomCode}</span>
+            </div>
           </div>
+        </div>
+
+        {/* Camera Presets */}
+        <div className="pointer-events-auto flex items-center gap-1 rounded-2xl border-[3px] border-slate-950 bg-slate-950/90 p-1 shadow-[4px_4px_0px_#0f172a]">
+          {(
+            [
+              { id: 'table', label: '🏝️ Table' },
+              { id: 'board', label: '🎯 Board' },
+              { id: 'follow', label: '🏃 Follow' },
+              { id: 'seat', label: '🃏 Seats' },
+            ] as Array<{ id: CameraPreset; label: string }>
+          ).map((cam) => (
+            <button
+              key={cam.id}
+              type="button"
+              onClick={() => setCameraPreset(cam.id)}
+              className={`rounded-xl px-2.5 py-1 text-xs font-extrabold transition ${
+                cameraPreset === cam.id
+                  ? 'bg-yellow-300 text-slate-950'
+                  : 'text-slate-200 hover:bg-white/10'
+              }`}
+            >
+              {cam.label}
+            </button>
+          ))}
+        </div>
+
+        {/* Utility Controls */}
+        <div className="pointer-events-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setMutedState(toggleSfxMute())}
+            className="rounded-xl border-2 border-slate-950 bg-white/95 px-2.5 py-1.5 text-xs font-extrabold text-slate-950 shadow-[3px_3px_0px_#0f172a] hover:bg-yellow-100"
+            title="Toggle Sound"
+          >
+            {muted ? '🔇' : '🔊'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setFeedOpen((v) => !v)}
+            className="rounded-xl border-2 border-slate-950 bg-white/95 px-2.5 py-1.5 text-xs font-extrabold text-slate-950 shadow-[3px_3px_0px_#0f172a] hover:bg-yellow-100"
+          >
+            💬 {feedOpen ? 'Hide' : 'Feed'}
+          </button>
+          <button
+            type="button"
+            onClick={onOpenRules}
+            className="rounded-xl border-2 border-slate-950 bg-yellow-300 px-2.5 py-1.5 text-xs font-extrabold text-slate-950 shadow-[3px_3px_0px_#0f172a] hover:bg-yellow-200"
+          >
+            📖 Pokédex
+          </button>
+          <button
+            type="button"
+            onClick={onLeaveRoom}
+            className="rounded-xl border-2 border-slate-950 bg-rose-500 px-2.5 py-1.5 text-xs font-extrabold text-white shadow-[3px_3px_0px_#0f172a] hover:bg-rose-400"
+          >
+            Leave
+          </button>
         </div>
       </header>
 
+      {/* FLOATING SCOREBOARD STRIP (TOP-LEFT) */}
+      <aside className="pointer-events-auto fixed left-3 top-20 z-20 hidden w-52 flex-col gap-1.5 md:flex">
+        {sortedStandings.map((p, idx) => {
+          const isTurn = p.id === activeTurnPlayerId && state.phase === 'RACING';
+          return (
+            <div
+              key={p.id}
+              className={`flex items-center justify-between rounded-xl border-2 border-slate-950 px-2.5 py-1.5 text-xs font-bold shadow-[3px_3px_0px_#0f172a] backdrop-blur ${
+                isTurn ? 'bg-yellow-300 text-slate-950' : 'bg-white/90 text-slate-900'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 truncate">
+                <span
+                  className="h-3 w-3 shrink-0 rounded-full border border-slate-950"
+                  style={{ backgroundColor: p.color }}
+                />
+                <span className="truncate">
+                  {idx + 1}. {p.name}
+                </span>
+              </div>
+              <span className="shrink-0 font-mono font-black">{p.points} pt</span>
+            </div>
+          );
+        })}
+      </aside>
+
+      {/* COLLAPSIBLE RIGHT CHAOS FEED & CHAT DRAWER */}
+      {feedOpen && (
+        <aside className="pointer-events-auto fixed right-3 top-20 bottom-28 z-20 hidden w-72 overflow-hidden rounded-2xl border-[3px] border-slate-950 bg-white/92 shadow-[5px_5px_0px_#0f172a] backdrop-blur lg:flex lg:flex-col">
+          <ChatPanel
+            log={state.log}
+            chat={chat}
+            onSendChat={onSendChat}
+          />
+        </aside>
+      )}
+
+      {/* ERROR TOAST */}
       {error && (
-        <div className="max-w-7xl w-full mx-auto px-3 sm:px-4 pt-3">
-          <div className="px-3 py-2 rounded-xl bg-vermilion/15 border-2 border-vermilion text-xs font-bold text-vermilion">
-            {error}
+        <div className="fixed left-1/2 top-20 z-40 -translate-x-1/2 rounded-xl border-2 border-slate-950 bg-rose-500 px-4 py-2 text-xs font-extrabold text-white shadow-[4px_4px_0px_#0f172a]">
+          {error}
+        </div>
+      )}
+
+      {/* PHASE OVERLAY: DRAFTING */}
+      {state.phase === 'DRAFTING' && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/55 p-4 backdrop-blur-sm">
+          <div className="max-h-[88vh] w-full max-w-5xl overflow-y-auto rounded-3xl border-[3px] border-slate-950 bg-[#FFFDF7] p-4 shadow-[8px_8px_0px_#0f172a]">
+            <DraftBoard
+              state={state}
+              myPlayerId={myPlayerId}
+              onDraftPick={(racerId) => onAction({ type: 'DRAFT_PICK', racerId })}
+            />
           </div>
         </div>
       )}
 
-      {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-2.5 sm:px-5 py-3 sm:py-4 space-y-4">
-        {/* PHASE 1: SNAKE DRAFT */}
-        {state.phase === 'DRAFTING' && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            <div className="lg:col-span-9">
-              <DraftBoard
-                state={state}
-                myPlayerId={myPlayerId}
-                onDraftPick={(racerId) => {
-                  sfx.cardFlip();
-                  onAction({ type: 'DRAFT_PICK', racerId });
-                }}
-              />
+      {/* PHASE OVERLAY: SECRET RACE PICK */}
+      {state.phase === 'RACE_PICK' && me && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-3xl rounded-3xl border-[3px] border-slate-950 bg-[#FFFDF7] p-5 shadow-[8px_8px_0px_#0f172a]">
+            <div className="mb-3 flex items-center justify-between">
+              <div>
+                <h2 className="font-display text-xl font-black text-slate-950">
+                  {track.badge} {track.name} — Secret Pokémon Pick
+                </h2>
+                <p className="text-xs font-semibold text-slate-600">{track.subtitle}</p>
+              </div>
+              <span className="rounded-full border-2 border-slate-950 bg-yellow-300 px-3 py-1 text-xs font-black">
+                Pick {requiredPickCount}
+              </span>
             </div>
-            <div className="lg:col-span-3">
-              <ChatPanel log={state.log} chat={chat} onSendChat={onSendChat} />
-            </div>
-          </div>
-        )}
 
-        {/* PHASE 2: SIMULTANEOUS SECRET RACER PICK */}
-        {state.phase === 'RACE_PICK' && me && (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-            <div className="lg:col-span-9 space-y-4">
-              <div className="ink-card bg-white rounded-2xl p-3.5 sm:p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-mono font-bold uppercase text-vermilion">
-                      Race {state.raceNumber} of 4 · {TRACKS[state.currentTrack].name}
-                    </p>
-                    <h2 className="font-display text-xl sm:text-2xl">
-                      Pick {neededPicks} Racer{neededPicks > 1 ? 's' : ''} in Secret
-                    </h2>
-                    <p className="text-xs text-ink/70 mt-0.5">
-                      🥇 1st: <strong>{state.goldStack[0]} pts</strong> · 🥈 2nd:{' '}
-                      <strong>{state.silverStack[0]} pts</strong> · Later races are worth more!
-                    </p>
-                  </div>
-
-                  {!me.hasPickedForRace ? (
-                    <button
-                      type="button"
-                      disabled={selectedPicks.length !== neededPicks}
-                      onClick={() => {
-                        sfx.draft();
-                        onAction({ type: 'RACE_PICK_SUBMIT', racerIds: selectedPicks });
-                      }}
-                      className="ink-btn w-full sm:w-auto px-5 py-2.5 rounded-xl bg-kelly text-white font-display text-sm disabled:opacity-45"
-                    >
-                      LOCK IN RACER{neededPicks > 1 ? 'S' : ''} ✓
-                    </button>
-                  ) : (
-                    <span className="px-3 py-1.5 rounded-xl bg-marigold border-2 border-ink font-mono text-xs font-bold">
-                      Locked in! Waiting for others...
-                    </span>
-                  )}
+            {me.hasPickedForRace ? (
+              <div className="rounded-2xl border-2 border-slate-950 bg-emerald-100 p-6 text-center">
+                <div className="font-display text-lg font-black text-emerald-950">
+                  Locked in! Waiting for other trainers…
                 </div>
-
-                {/* Lock-in status pills */}
-                <div className="flex flex-wrap gap-1.5 sm:gap-2">
-                  {state.players.map((p) => (
-                    <div
-                      key={p.id}
-                      className={[
-                        'px-2.5 py-1 rounded-lg border-2 text-xs font-bold flex items-center gap-1.5',
-                        p.hasPickedForRace
-                          ? 'bg-kelly/20 border-ink'
-                          : 'bg-paper border-ink/30 text-ink/60',
-                      ].join(' ')}
-                    >
-                      <span>{p.hasPickedForRace ? '✓' : '…'}</span>
-                      <span>{p.name}</span>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Remaining Hand (2-up on mobile!) */}
-                <div className="grid grid-cols-3 sm:grid-cols-3 lg:grid-cols-4 gap-1.5 sm:gap-3 pt-1">
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   {me.hand.map((rid) => (
                     <RacerCard
                       key={rid}
                       racerId={rid}
-                      selected={selectedPicks.includes(rid)}
-                      disabled={me.hasPickedForRace}
-                      onClick={
-                        !me.hasPickedForRace
-                          ? () => {
-                              sfx.cardFlip();
-                              togglePick(rid);
-                            }
-                          : undefined
-                      }
+                      compact
+                      selected={selectedRacePicks.includes(rid)}
+                      onClick={() => toggleRacePick(rid)}
+                      onInspect={() => setInspectedRacer(rid)}
                     />
                   ))}
                 </div>
-              </div>
-            </div>
-            <div className="lg:col-span-3 space-y-4">
-              <ChatPanel log={state.log} chat={chat} onSendChat={onSendChat} />
-            </div>
-          </div>
-        )}
-
-        {/* PHASE 3 & 4: PRE_RACE & RACING */}
-        {(state.phase === 'PRE_RACE' || state.phase === 'RACING' || holdingEndSummary) && (
-          <div className="space-y-3">
-            {/* Mobile Tab Switcher (< lg) */}
-            <div className="lg:hidden grid grid-cols-3 gap-1.5 bg-white p-1.5 rounded-xl border-2 border-ink shadow-[2px_2px_0_#111114]">
-              {(
-                [
-                  { id: 'track', label: '🏁 Race' },
-                  { id: 'standings', label: '🏆 Scores' },
-                  { id: 'chat', label: `💬 Feed (${chat.length})` },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setMobileTab(tab.id)}
-                  className={[
-                    'py-1.5 px-2 rounded-lg text-xs font-display tracking-tight transition-colors',
-                    mobileTab === tab.id
-                      ? 'bg-marigold text-ink border-2 border-ink'
-                      : 'text-ink/70 hover:bg-paper',
-                  ].join(' ')}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              {/* Primary Race Track & Active Racers */}
-              <div
-                className={[
-                  'lg:col-span-9 space-y-4',
-                  mobileTab !== 'track' ? 'hidden lg:block' : '',
-                ].join(' ')}
-              >
-                <TrackBoard
-                  state={state}
-                  diceRolling={diceRolling}
-                  onRacerFinishedAnimation={() => {
-                    setConfettiGrand(false);
-                    setConfettiKey((k) => k + 1);
-                    sfx.finish();
-                  }}
-                  onBatchAnimationComplete={() => {
-                    if (holdingEndSummary && summaryReleaseTimerRef.current === null) {
-                      summaryReleaseTimerRef.current = window.setTimeout(() => {
-                        summaryReleaseTimerRef.current = null;
-                        setRevealedEndKey(endPhaseKey);
-                      }, 950);
-                    }
-                  }}
-                >
-                  <div className="flex items-center justify-center gap-3 sm:gap-5 px-1 sm:px-2">
-                    {/* Interactive Three.js 3D Die */}
-                    <Dice3D
-                      value={state.lastDieRoll?.value ?? 6}
-                      rollSig={currentRollSig}
-                      canRoll={isMyTurnToRoll && !diceRolling}
-                      onRollClick={handleRollDie}
-                      onRollComplete={(doneSig) => setCompletedRollSig(doneSig)}
-                      size={88}
-                    />
-
-                    <div className="flex flex-col items-start text-left gap-1.5 min-w-0 flex-1 max-w-lg">
-                      {latestLog && (
-                        <Tooltip content={latestLog.text} className="inline-flex max-w-full">
-                          <div
-                            key={latestLog.id}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white border-2 border-ink text-[11px] font-semibold text-ink max-w-full truncate animate-ticker"
-                          >
-                            <span className="truncate">{latestLog.text}</span>
-                          </div>
-                        </Tooltip>
-                      )}
-
-                      {isMyTurnToRoll && activeRacer ? (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <p className="text-xs font-bold">
-                            Your turn: {RACERS[activeRacer.racerId].badge}{' '}
-                            {RACERS[activeRacer.racerId].name}
-                          </p>
-                          <button
-                            type="button"
-                            disabled={diceRolling}
-                            onClick={handleRollDie}
-                            className="ink-btn px-4 sm:px-5 py-2 rounded-xl bg-vermilion text-white font-display text-xs sm:text-sm tracking-wide disabled:opacity-50"
-                          >
-                            {diceRolling ? '🎲 ROLLING...' : '🎲 ROLL DIE'}
-                          </button>
-                        </div>
-                      ) : state.pendingChoice ? (
-                        <div className="w-full">
-                          <p className="text-xs font-bold mb-1.5">{state.pendingChoice.prompt}</p>
-                          {isMyPendingChoice ? (
-                            <div className="flex flex-wrap gap-1.5">
-                              {(state.pendingChoice.options ?? []).map((opt) => (
-                                <Tooltip key={opt.id} content={opt.detail}>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (opt.id === 'roll') sfx.roll();
-                                      else sfx.power();
-                                      onAction({
-                                        type: 'RESOLVE_CHOICE',
-                                        choiceId: state.pendingChoice!.id,
-                                        optionId: opt.id,
-                                      });
-                                    }}
-                                    className={[
-                                      'ink-btn px-3 py-1.5 rounded-xl text-xs font-bold',
-                                      opt.id === 'roll' || opt.id === 'confirm'
-                                        ? 'bg-marigold text-ink'
-                                        : 'bg-white text-ink hover:bg-cobalt hover:text-white',
-                                    ].join(' ')}
-                                  >
-                                    {opt.label}
-                                  </button>
-                                </Tooltip>
-                              ))}
-                            </div>
-                          ) : (
-                            <p className="text-xs font-mono text-ink/65">
-                              Waiting for{' '}
-                              {
-                                state.players.find((p) => p.id === state.pendingChoice?.playerId)
-                                  ?.name
-                              }
-                              ...
-                            </p>
-                          )}
-                        </div>
-                      ) : (
-                        <p className="text-xs font-mono font-bold text-ink/75">
-                          {diceRolling
-                            ? 'Rolling die...'
-                            : `${activePlayer?.name}'s turn${
-                                activeRacer ? ` (${RACERS[activeRacer.racerId].name})` : ''
-                              }...`}
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                </TrackBoard>
-
-                {/* Active Racers Lineup (2-up on mobile, 4-up on desktop) */}
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <h3 className="font-display text-xs uppercase tracking-wider text-ink/70">
-                      Active Racers on Track
-                    </h3>
-                    <span className="sm:hidden text-[10px] font-mono text-ink/60">Hold card to zoom</span>
-                  </div>
-                  <div className="grid grid-cols-3 sm:grid-cols-3 md:grid-cols-4 gap-1.5 sm:gap-2.5">
-                    {state.activeRacers.map((r) => {
-                      const owner = state.players.find((p) => p.id === r.ownerId);
-                      const status = r.eliminated
-                        ? 'OUT'
-                        : r.finishedPlace === 1
-                        ? '1ST'
-                        : r.finishedPlace === 2
-                        ? '2ND'
-                        : r.tripped
-                        ? 'TRIPPED'
-                        : `SP ${r.position}`;
-                      return (
-                        <RacerCard
-                          key={r.instanceId}
-                          racerId={r.racerId}
-                          copiedPowerId={r.effectivePowerId}
-                          compact
-                          selected={state.currentTurnRacerInstanceId === r.instanceId}
-                          disabled={r.eliminated}
-                          ownerColor={owner?.color}
-                          ownerName={owner?.name}
-                          statusTag={status}
-                        />
-                      );
-                    })}
-                  </div>
+                <div className="mt-4 flex justify-end">
+                  <button
+                    type="button"
+                    disabled={selectedRacePicks.length !== requiredPickCount}
+                    onClick={submitRacePicks}
+                    className="rounded-2xl border-[3px] border-slate-950 bg-emerald-400 px-6 py-2.5 font-display text-sm font-black uppercase text-slate-950 shadow-[4px_4px_0px_#0f172a] disabled:opacity-40"
+                  >
+                    Send Pokémon to Starting Line!
+                  </button>
                 </div>
-              </div>
-
-              {/* Right Sidebar on Desktop / Tabbed Views on Mobile */}
-              <aside className="lg:col-span-3 space-y-4">
-                <div className={mobileTab === 'standings' ? 'block' : 'hidden lg:block'}>
-                  {standingsCard}
-                </div>
-                <div className={mobileTab === 'chat' ? 'block' : 'hidden lg:block'}>
-                  <ChatPanel log={state.log} chat={chat} onSendChat={onSendChat} />
-                </div>
-              </aside>
-            </div>
-          </div>
-        )}
-
-        {/* PHASE 5: RACE SUMMARY */}
-        {state.phase === 'RACE_SUMMARY' && !holdingEndSummary && (
-          <div className="max-w-2xl mx-auto ink-card bg-white rounded-2xl p-5 sm:p-6 space-y-5 text-center animate-pop">
-            <p className="text-xs font-mono font-bold uppercase tracking-widest text-vermilion">
-              Race {state.raceNumber} of 4 Complete
-            </p>
-            <h2 className="font-display text-2xl sm:text-3xl">CHECKERED FLAG! 🏁</h2>
-
-            {(() => {
-              const last = state.raceHistory[state.raceHistory.length - 1];
-              if (!last) return null;
-              const p1 = state.players.find((p) => p.id === last.firstPlace?.playerId);
-              const p2 = state.players.find((p) => p.id === last.secondPlace?.playerId);
-              return (
-                <div className="space-y-3">
-                  <p className="text-sm text-ink/80">{last.reason}</p>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-left">
-                    {last.firstPlace && (
-                      <div className="p-3.5 rounded-xl bg-marigold/35 border-2 border-ink">
-                        <p className="text-xs font-mono font-bold uppercase">
-                          🥇 1st Place (+{last.firstPlace.points} pts)
-                        </p>
-                        <p className="font-display text-lg mt-0.5">
-                          {RACERS[last.firstPlace.racerId].badge}{' '}
-                          {RACERS[last.firstPlace.racerId].name}
-                        </p>
-                        <p className="text-xs font-bold text-ink/75">{p1?.name}</p>
-                      </div>
-                    )}
-                    {last.secondPlace && (
-                      <div className="p-3.5 rounded-xl bg-paper border-2 border-ink">
-                        <p className="text-xs font-mono font-bold uppercase">
-                          🥈 2nd Place (+{last.secondPlace.points} pts)
-                        </p>
-                        <p className="font-display text-lg mt-0.5">
-                          {RACERS[last.secondPlace.racerId].badge}{' '}
-                          {RACERS[last.secondPlace.racerId].name}
-                        </p>
-                        <p className="text-xs font-bold text-ink/75">{p2?.name}</p>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
-
-            <div className="border-t-2 border-ink/15 pt-4 space-y-1.5 text-left">
-              {sortedStandings.map((p, idx) => (
-                <div key={p.id} className="flex items-center justify-between text-sm px-2 py-1">
-                  <span className="font-bold">
-                    {idx + 1}. {getAvatarIcon(p.avatarId)} {p.name}
-                  </span>
-                  <span className="font-mono font-bold">{p.points} pts</span>
-                </div>
-              ))}
-            </div>
-
-            {isHost ? (
-              <button
-                type="button"
-                onClick={() => {
-                  sfx.draft();
-                  onAction({ type: 'NEXT_RACE' });
-                }}
-                className="ink-btn w-full sm:w-auto px-6 py-3 rounded-xl bg-kelly text-white font-display text-base"
-              >
-                START RACE {state.raceNumber + 1} →
-              </button>
-            ) : (
-              <p className="text-xs font-mono text-ink/65">
-                Waiting for host to start the next race...
-              </p>
+              </>
             )}
           </div>
-        )}
+        </div>
+      )}
 
-        {/* PHASE 6: GAME OVER PODIUM */}
-        {state.phase === 'GAME_OVER' && !holdingEndSummary && (
-          <div className="max-w-2xl mx-auto ink-card bg-white rounded-2xl p-5 sm:p-6 space-y-5 text-center animate-pop">
-            <p className="text-xs font-mono font-bold uppercase tracking-widest text-vermilion">
-              All 4 Races Complete
-            </p>
-            <h2 className="font-display text-2xl sm:text-4xl">CHAMPIONSHIP PODIUM 🏆</h2>
-            {(() => {
-              const topPts = sortedStandings[0]?.points ?? 0;
-              const winners = sortedStandings.filter((p) => p.points === topPts);
-              return (
-                <p className="text-sm sm:text-base font-bold">
-                  {winners.length > 1
-                    ? `It's a tie! ${winners.map((w) => w.name).join(' & ')} celebrate together with ${topPts} points!`
-                    : `${winners[0]?.name} wins the championship with ${topPts} points!`}
-                </p>
-              );
-            })()}
+      {/* PHASE OVERLAY: RACE SUMMARY */}
+      {state.phase === 'RACE_SUMMARY' && lastResult && (
+        <div className="fixed inset-x-0 bottom-6 z-30 mx-auto max-w-xl px-4">
+          <div className="rounded-3xl border-[3px] border-slate-950 bg-[#FFFDF7]/95 p-5 shadow-[8px_8px_0px_#0f172a] backdrop-blur">
+            <h2 className="font-display text-lg font-black text-slate-950">
+              🏆 {TRACKS[lastResult.track].name} Complete!
+            </h2>
+            <p className="mt-1 text-xs font-semibold text-slate-600">{lastResult.reason}</p>
+            <div className="mt-3 grid grid-cols-2 gap-2">
+              {lastResult.firstPlace && (
+                <div className="rounded-xl border-2 border-slate-950 bg-yellow-300 p-2.5">
+                  <div className="text-[10px] font-black uppercase">🥇 1st Place (+{lastResult.firstPlace.points} pt)</div>
+                  <div className="font-display text-sm font-black">
+                    {RACERS[lastResult.firstPlace.racerId].name}
+                  </div>
+                </div>
+              )}
+              {lastResult.secondPlace && (
+                <div className="rounded-xl border-2 border-slate-950 bg-slate-200 p-2.5">
+                  <div className="text-[10px] font-black uppercase">🥈 2nd Place (+{lastResult.secondPlace.points} pt)</div>
+                  <div className="font-display text-sm font-black">
+                    {RACERS[lastResult.secondPlace.racerId].name}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="mt-4 flex justify-end">
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={() => onAction({ type: 'NEXT_RACE' })}
+                  className="rounded-2xl border-[3px] border-slate-950 bg-sky-400 px-5 py-2 font-display text-sm font-black uppercase text-slate-950 shadow-[4px_4px_0px_#0f172a] hover:bg-sky-300"
+                >
+                  Next Island Race →
+                </button>
+              ) : (
+                <span className="text-xs font-bold text-slate-600">
+                  Waiting for host to launch the next island…
+                </span>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
-            <div className="space-y-2 text-left">
+      {/* PHASE OVERLAY: GAME OVER */}
+      {state.phase === 'GAME_OVER' && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-lg rounded-3xl border-[3px] border-slate-950 bg-[#FFFDF7] p-6 text-center shadow-[8px_8px_0px_#0f172a]">
+            <div className="text-4xl">🏆</div>
+            <h2 className="mt-1 font-display text-2xl font-black text-slate-950">
+              Alola Grand Champion!
+            </h2>
+            <div className="mt-4 space-y-2 text-left">
               {sortedStandings.map((p, idx) => (
                 <div
                   key={p.id}
-                  className={[
-                    'flex items-center justify-between px-3 sm:px-4 py-3 rounded-xl border-2 border-ink',
-                    idx === 0 ? 'bg-marigold/45' : 'bg-paper',
-                  ].join(' ')}
+                  className={`flex items-center justify-between rounded-xl border-2 border-slate-950 px-3 py-2 font-bold ${
+                    idx === 0 ? 'bg-yellow-300' : 'bg-white'
+                  }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-display text-base sm:text-lg w-6 shrink-0">#{idx + 1}</span>
-                    <span className="font-bold truncate">
-                      {getAvatarIcon(p.avatarId)} {p.name}
-                    </span>
-                  </div>
-                  <div className="font-mono text-xs font-bold flex items-center gap-1.5 sm:gap-2 shrink-0">
-                    <span>🥇{p.goldChips.reduce((a, b) => a + b, 0)}</span>
-                    <span>🥈{p.silverChips.reduce((a, b) => a + b, 0)}</span>
-                    <span>★{p.bronzeChips}</span>
-                    <span className="text-xs sm:text-sm bg-white px-2 py-0.5 rounded border border-ink">
-                      {p.points}pt
-                    </span>
-                  </div>
+                  <span>
+                    {idx === 0 ? '👑 ' : `${idx + 1}. `}
+                    {p.name}
+                  </span>
+                  <span className="font-mono font-black">{p.points} pts</span>
                 </div>
               ))}
             </div>
-
-            <div className="flex flex-wrap justify-center gap-3 pt-2">
+            <div className="mt-5 flex justify-center gap-3">
               {isHost && (
                 <button
                   type="button"
-                  onClick={() => {
-                    sfx.draft();
-                    onAction({ type: 'PLAY_AGAIN' });
-                  }}
-                  className="ink-btn w-full sm:w-auto px-6 py-3 rounded-xl bg-vermilion text-white font-display text-base"
+                  onClick={() => onAction({ type: 'PLAY_AGAIN' })}
+                  className="rounded-2xl border-[3px] border-slate-950 bg-emerald-400 px-6 py-2.5 font-display text-sm font-black uppercase text-slate-950 shadow-[4px_4px_0px_#0f172a]"
                 >
-                  NEW CHAMPIONSHIP 🏁
+                  Play Again
                 </button>
               )}
               <button
                 type="button"
                 onClick={onLeaveRoom}
-                className="ink-btn w-full sm:w-auto px-5 py-3 rounded-xl bg-paper font-display text-sm"
+                className="rounded-2xl border-[3px] border-slate-950 bg-white px-5 py-2.5 font-display text-sm font-black uppercase text-slate-950 shadow-[4px_4px_0px_#0f172a]"
               >
-                BACK TO LOBBY
+                Back to Lobby
               </button>
             </div>
           </div>
-        )}
-      </main>
+        </div>
+      )}
+
+      {/* BOTTOM FLOATING ACTION DOCK (PRE_RACE & RACING) */}
+      {(state.phase === 'RACING' || state.phase === 'PRE_RACE') && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-3 z-20 flex flex-col items-center gap-2 px-3">
+          {/* Active Pending Choice Banner (Branching Route, Ability Decision, Roll Decision, etc.) */}
+          {isMyPendingChoice && state.pendingChoice && (
+            <div className="pointer-events-auto w-full max-w-2xl rounded-2xl border-[3px] border-slate-950 bg-[#FFFDF7]/95 p-3 shadow-[6px_6px_0px_#0f172a] backdrop-blur">
+              <div className="mb-2 text-center font-display text-sm font-black text-slate-950">
+                {state.pendingChoice.prompt}
+              </div>
+              <div className="flex flex-wrap justify-center gap-2">
+                {(state.pendingChoice.options ?? []).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() =>
+                      onAction({
+                        type: 'RESOLVE_CHOICE',
+                        choiceId: state.pendingChoice!.id,
+                        optionId: opt.id,
+                        targetId: opt.targetInstanceId,
+                        dieValue: opt.dieValue,
+                        spaceIndex: opt.spaceIndex,
+                      })
+                    }
+                    className="rounded-xl border-2 border-slate-950 bg-yellow-300 px-3.5 py-2 text-left text-xs font-extrabold text-slate-950 shadow-[3px_3px_0px_#0f172a] hover:-translate-y-0.5 hover:bg-yellow-200"
+                  >
+                    <div>{opt.label}</div>
+                    {opt.detail && (
+                      <div className="text-[10px] font-semibold text-slate-700">{opt.detail}</div>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Main Roll / Status Dock */}
+          <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-2xl border-[3px] border-slate-950 bg-white/95 px-4 py-2 shadow-[6px_6px_0px_#0f172a] backdrop-blur">
+            {/* My Active Pokémon Quick-Inspect Pills */}
+            {myActiveRacers.map((ar) => (
+              <button
+                key={ar.instanceId}
+                type="button"
+                onClick={() => setInspectedRacer(ar.racerId)}
+                className="flex items-center gap-2 rounded-xl border-2 border-slate-950 bg-slate-100 px-2.5 py-1.5 text-left hover:bg-yellow-100"
+              >
+                <span className="text-lg">{RACERS[ar.racerId].badge}</span>
+                <div>
+                  <div className="text-xs font-black leading-none text-slate-950">
+                    {RACERS[ar.racerId].name}
+                  </div>
+                  <div className="text-[10px] font-bold text-slate-600">
+                    Space {ar.position} {ar.tripped ? '• 💫 FAINTED' : ''}
+                  </div>
+                </div>
+              </button>
+            ))}
+
+            {canIRoll ? (
+              <button
+                type="button"
+                onClick={() => onAction({ type: 'ROLL_DIE' })}
+                className="rounded-2xl border-[3px] border-slate-950 bg-rose-500 px-6 py-2.5 font-display text-base font-black uppercase tracking-wide text-white shadow-[4px_4px_0px_#0f172a] transition hover:-translate-y-0.5 hover:bg-rose-400 active:translate-y-0"
+              >
+                🎲 ROLL 3D DIE!
+              </button>
+            ) : (
+              <div className="px-3 py-1.5 text-xs font-extrabold text-slate-700">
+                {state.pendingChoice
+                  ? `Waiting on ${
+                      state.players.find((p) => p.id === state.pendingChoice?.playerId)?.name ??
+                      'trainer'
+                    }…`
+                  : `${activeTurnPlayer?.name ?? 'Trainer'}'s turn…`}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* POP-ART FULL CARD ZOOM MODAL (Triggered by clicking 3D standees, 3D cards, or HUD) */}
+      {inspectedRacer && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
+          onClick={() => setInspectedRacer(null)}
+        >
+          <div className="relative" onClick={(e) => e.stopPropagation()}>
+            <RacerCard racerId={inspectedRacer} />
+            <button
+              type="button"
+              onClick={() => setInspectedRacer(null)}
+              className="mt-3 w-full rounded-xl border-2 border-slate-950 bg-white py-2 text-xs font-black uppercase text-slate-950 shadow-[3px_3px_0px_#0f172a]"
+            >
+              Close Card
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
-}
+};

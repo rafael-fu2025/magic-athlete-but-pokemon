@@ -29,7 +29,7 @@ export function RulesModal({ open, onClose }: RulesModalProps) {
       <div className="ink-card bg-paper rounded-2xl w-full max-w-4xl max-h-[88dvh] flex flex-col overflow-hidden">
         <div className="flex items-center justify-between px-4 py-3 bg-white border-b-2 border-ink">
           <div className="flex items-center gap-2">
-            <h2 className="font-display text-lg">Magical Athlete Rulebook</h2>
+            <h2 className="font-display text-lg">Alolan Athlete — 3D Rulebook & Pokédex</h2>
             <div className="flex border-2 border-ink rounded-lg overflow-hidden ml-2">
               <button
                 type="button"
@@ -79,7 +79,7 @@ export function RulesModal({ open, onClose }: RulesModalProps) {
                 <ul className="list-disc pl-5 space-y-1">
                   <li><strong>Trip:</strong> Finish your current move, then skip your next main move to recover. Powers still trigger while tripped!</li>
                   <li><strong>Warp:</strong> Place directly on a space—does not count as moving or passing, but triggers stopping effects.</li>
-                  <li><strong>Wild Wilds Spaces:</strong> Arrows force a separate move, Rocks trip you, Stars grant +1 bronze point chip.</li>
+                  <li><strong>Akala Adventure, Ula'ula Uproar & Poni Pass Spaces:</strong> Arrows force a separate move, Rocks trip you, Stars grant +1 bronze point chip.</li>
                   <li><strong>Race End:</strong> Ends immediately when the 2nd racer crosses Finish. Farthest behind (or first eliminated) starts next race.</li>
                 </ul>
               </div>

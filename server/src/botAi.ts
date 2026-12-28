@@ -137,6 +137,26 @@ export function chooseBotAction(state: GameState, botId: string): GameAction | n
       return { type: 'RESOLVE_CHOICE', choiceId: c.id, optionId: 'confirm' };
     }
 
+    if (c.type === 'CHOOSE_BRANCH') {
+      // Prefer Arrow Ridge over Faint Canyon on Poni Pass
+      const arrowRidge = opts.find((o) => o.id === 'arrow_ridge');
+      if (arrowRidge) return { type: 'RESOLVE_CHOICE', choiceId: c.id, optionId: arrowRidge.id };
+
+      // On Ula'ula Uproar, take Mountain Shortcut if we already rolled 6+ or have a high-roll/double power
+      const mountain = opts.find((o) => o.id === 'mountain_shortcut');
+      const zTrail = opts.find((o) => o.id === 'z_crystal_trail');
+      const me = state.activeRacers.find((r) => r.instanceId === c.racerInstanceId);
+      const canScale =
+        (c.branchRollValue ?? 0) >= 6 ||
+        me?.effectivePowerId === 'hare' ||
+        me?.effectivePowerId === 'rocket_scientist' ||
+        me?.effectivePowerId === 'magician';
+      if (mountain && canScale) {
+        return { type: 'RESOLVE_CHOICE', choiceId: c.id, optionId: mountain.id };
+      }
+      if (zTrail) return { type: 'RESOLVE_CHOICE', choiceId: c.id, optionId: zTrail.id };
+    }
+
     return { type: 'RESOLVE_CHOICE', choiceId: c.id, optionId: opts[0].id };
   }
 

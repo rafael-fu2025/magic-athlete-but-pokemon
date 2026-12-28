@@ -1,5 +1,5 @@
 import { ALL_RACER_IDS, RACERS } from './racers.js';
-import { DEFAULT_GOLD_STACK, DEFAULT_SILVER_STACK, getTrackOrder, TRACKS } from './tracks.js';
+import { DEFAULT_GOLD_STACK, DEFAULT_SILVER_STACK, getSpaceProgress, getTrackOrder, TRACKS } from './tracks.js';
 import type {
   ActiveRacer,
   GameAction,
@@ -25,7 +25,7 @@ function uid(prefix: string): string {
 
 export function defaultSettings(): GameSettings {
   return {
-    trackSchedule: 'standard',
+    trackSchedule: 'alola_tour',
     doubleRacerThreePlayer: false,
     turnTimerSeconds: 45,
   };
@@ -292,15 +292,15 @@ export function getActiveOnTrack(state: GameState): ActiveRacer[] {
 export function getLeadRacers(state: GameState): ActiveRacer[] {
   const onTrack = getActiveOnTrack(state);
   if (onTrack.length === 0) return [];
-  const maxPos = Math.max(...onTrack.map((r) => r.position));
-  return onTrack.filter((r) => r.position === maxPos);
+  const maxProg = Math.max(...onTrack.map((r) => getSpaceProgress(state.currentTrack, r.position)));
+  return onTrack.filter((r) => getSpaceProgress(state.currentTrack, r.position) === maxProg);
 }
 
 export function getLastPlaceRacers(state: GameState): ActiveRacer[] {
   const onTrack = getActiveOnTrack(state);
   if (onTrack.length === 0) return [];
-  const minPos = Math.min(...onTrack.map((r) => r.position));
-  return onTrack.filter((r) => r.position === minPos);
+  const minProg = Math.min(...onTrack.map((r) => getSpaceProgress(state.currentTrack, r.position)));
+  return onTrack.filter((r) => getSpaceProgress(state.currentTrack, r.position) === minProg);
 }
 
 export function getEffectivePower(state: GameState, racer: ActiveRacer): RacerId {
@@ -569,15 +569,15 @@ function resolveStopTriggers(state: GameState, stoppedRacer: ActiveRacer, rng: R
   const track = TRACKS[state.currentTrack];
   const space = track.spaces[stoppedRacer.position];
   if (space) {
-    if (space.type === 'star') {
-      awardBronzePoints(state, stoppedRacer.ownerId, 1, `Star space ${space.index}`);
-    } else if (space.type === 'trip') {
+    if (space.type === 'z_crystal') {
+      awardBronzePoints(state, stoppedRacer.ownerId, 1, `Z-Crystal space ${space.index}`);
+    } else if (space.type === 'faint') {
       if (!stoppedRacer.tripped) {
         stoppedRacer.tripped = true;
         addLog(
           state,
           'track',
-          `🪨 ${RACERS[stoppedRacer.racerId].name} hits a Trip Rock on space ${space.index} and trips!`,
+          `💫 ${RACERS[stoppedRacer.racerId].name} lands on FAINT! (space ${space.index}) and faints!`,
           { racerId: stoppedRacer.racerId, playerId: stoppedRacer.ownerId }
         );
       }
@@ -728,43 +728,111 @@ export function moveRacer(
   if (racer.eliminated || racer.finishedPlace !== null) return;
   if (delta === 0) return; // Moving 0 does not count as moving!
 
+  const track = TRACKS[state.currentTrack];
   const startPos = racer.position;
   const eff = getEffectivePower(state, racer);
   let targetPos = startPos;
   let leaptoadSkips = 0;
+  let overshootAmount = 0;
+  let mountainBlockedAt: number | null = null;
+  const effectiveRollForMountain = opts.isMainMove
+    ? Math.max(state.lastDieRoll?.value ?? 0, delta)
+    : delta;
 
-  if (delta > 0 && eff === 'leaptoad') {
-    // Leaptoad skips occupied spaces while moving forward!
+  if (delta > 0) {
     let stepsLeft = delta;
     let cursor = startPos;
-    while (stepsLeft > 0 && cursor < 30) {
-      cursor += 1;
-      const occupied =
-        cursor < 30 &&
-        getActiveOnTrack(state).some(
+    while (stepsLeft > 0) {
+      if (cursor >= 30) {
+        overshootAmount += stepsLeft;
+        break;
+      }
+      const curSpace = track.spaces[cursor];
+      // If standing on a branch junction with forward steps left, pause for CHOOSE_BRANCH!
+      if (
+        curSpace?.type === 'branch' &&
+        curSpace.branchOptions &&
+        curSpace.branchOptions.length > 0
+      ) {
+        racer.position = cursor;
+        racer.movedThisTurn = true;
+        state.pendingChoice = {
+          id: uid('choice'),
+          type: 'CHOOSE_BRANCH',
+          playerId: racer.ownerId,
+          racerInstanceId: racer.instanceId,
+          prompt: `Choose your route from ${track.name} split (${stepsLeft} step${stepsLeft > 1 ? 's' : ''} left)!`,
+          options: curSpace.branchOptions.map((b) => ({
+            id: b.id,
+            label: b.label,
+            detail: b.detail,
+            spaceIndex: b.nextSpace,
+          })),
+          branchRemainingSteps: stepsLeft,
+          branchMoveSource: opts.source,
+          branchIsMainMove: opts.isMainMove,
+          branchStartPos: startPos,
+          branchRollValue: effectiveRollForMountain,
+        };
+        return;
+      }
+
+      const nextPos = curSpace?.nextIndex !== undefined ? curSpace.nextIndex : cursor + 1;
+      const nextSpace = track.spaces[nextPos];
+
+      // Mountain check (6+ TO PASS on Ula'ula Uproar)
+      if (
+        nextSpace?.type === 'mountain' &&
+        nextSpace.mountainMinRoll &&
+        effectiveRollForMountain < nextSpace.mountainMinRoll
+      ) {
+        mountainBlockedAt = nextPos;
+        break;
+      }
+
+      cursor = nextPos;
+      if (eff === 'leaptoad' && cursor < 30) {
+        const occupied = getActiveOnTrack(state).some(
           (o) => o.instanceId !== racer.instanceId && o.position === cursor
         );
-      if (occupied) {
-        leaptoadSkips += 1;
-        continue;
+        if (occupied) {
+          leaptoadSkips += 1;
+          continue;
+        }
       }
       stepsLeft -= 1;
     }
     targetPos = cursor;
   } else {
-    targetPos = startPos + delta;
+    let stepsLeft = Math.abs(delta);
+    let cursor = startPos;
+    while (stepsLeft > 0 && cursor > 0) {
+      const curSpace = track.spaces[cursor];
+      cursor = curSpace?.prevIndex !== undefined ? curSpace.prevIndex : cursor - 1;
+      stepsLeft -= 1;
+    }
+    targetPos = cursor;
   }
 
-  // Stickler check: other racers must land on 30 exactly to cross finish!
+  if (mountainBlockedAt !== null) {
+    addLog(
+      state,
+      'track',
+      `⛰️ Mountain (6+ TO PASS) blocks ${RACERS[racer.racerId].name} (rolled ${effectiveRollForMountain})!`,
+      { racerId: racer.racerId, playerId: racer.ownerId }
+    );
+  }
+
+  // Stickler (Tsareena) check: other racers must land on 30 exactly to cross finish!
   const sticklers = hasActivePower(state, 'stickler', racer.instanceId);
-  if (sticklers.length > 0 && targetPos > 30) {
+  if (sticklers.length > 0 && overshootAmount > 0) {
     addLog(
       state,
       'power',
-      `📏 Stickler says "ACTUALLY..." — ${RACERS[racer.racerId].name} overshot Finish (${targetPos}) and doesn't move!`,
+      `👑 ${RACERS[sticklers[0].racerId].name} says "EXACT FINISH!" — ${RACERS[racer.racerId].name} overshot Finish by ${overshootAmount} and doesn't move!`,
       { racerId: sticklers[0].racerId, playerId: sticklers[0].ownerId }
     );
-    triggerScoochers(state, sticklers[0], 'Stickler', rng);
+    triggerScoochers(state, sticklers[0], 'Tsareena', rng);
     return;
   }
 
@@ -873,7 +941,7 @@ function warpRacer(state: GameState, racer: ActiveRacer, destSpace: number, reas
 
 function beginRacePickPhase(state: GameState): void {
   state.raceNumber += 1;
-  state.currentTrack = state.trackOrder[state.raceNumber - 1] ?? 'mild';
+  state.currentTrack = state.trackOrder[state.raceNumber - 1] ?? 'melemele';
   state.activeRacers = [];
   state.pendingChoice = null;
   state.lastDieRoll = null;
@@ -1515,7 +1583,7 @@ function finalizeMainMove(
     });
   }
 
-  if (state.phase === 'RACING') {
+  if (state.phase === 'RACING' && !state.pendingChoice) {
     finishRacerTurn(state, racer, rng);
   }
 }
@@ -1957,6 +2025,43 @@ export function applyAction(
         return { ok: true };
       }
       return { ok: false, error: 'Unknown roll decision option.' };
+    }
+
+    if (choice.type === 'CHOOSE_BRANCH') {
+      const opt = choice.options?.find((o) => o.id === action.optionId);
+      const chosenNext = opt?.spaceIndex ?? action.spaceIndex;
+      if (chosenNext === undefined) {
+        return { ok: false, error: 'Invalid branch selection.' };
+      }
+      addLog(
+        state,
+        'track',
+        `🔀 ${RACERS[racer.racerId].name} chooses ${opt?.label ?? `space ${chosenNext}`}!`,
+        { racerId: racer.racerId, playerId }
+      );
+      racer.position = chosenNext;
+      racer.movedThisTurn = true;
+      const remaining = (choice.branchRemainingSteps ?? 1) - 1;
+      if (remaining > 0 && state.phase === 'RACING') {
+        moveRacer(
+          state,
+          racer,
+          remaining,
+          {
+            isMainMove: Boolean(choice.branchIsMainMove),
+            source: choice.branchMoveSource ?? 'main',
+          },
+          rng
+        );
+      } else if (state.phase === 'RACING') {
+        if (!checkRaceFinish(state, racer)) {
+          resolveStopTriggers(state, racer, rng);
+        }
+      }
+      if (state.phase === 'RACING' && !state.pendingChoice && choice.branchIsMainMove) {
+        finishRacerTurn(state, racer, rng);
+      }
+      return { ok: true };
     }
 
     return { ok: false, error: 'Unhandled choice type.' };
