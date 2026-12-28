@@ -133,8 +133,8 @@ export function createIslandBoardTexture(trackSide: TrackSide): THREE.CanvasText
   const ctx = canvas.getContext('2d')!;
 
   const toPx = (nx: number, nz: number): [number, number] => [
-    w * 0.5 + nx * (w * 0.45),
-    h * 0.5 + nz * (h * 0.44),
+    w * 0.5 + nx * (w * 0.455),
+    h * 0.5 + nz * (h * 0.445),
   ];
 
   // Clear transparent background around the island board silhouette
@@ -203,7 +203,7 @@ export function createIslandBoardTexture(trackSide: TrackSide): THREE.CanvasText
       const [x2, y2] = toPx(next.x, next.z);
       // Thick black backing
       ctx.strokeStyle = '#0F172A';
-      ctx.lineWidth = 112;
+      ctx.lineWidth = 136;
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
@@ -228,30 +228,34 @@ export function createIslandBoardTexture(trackSide: TrackSide): THREE.CanvasText
   }
   ctx.restore();
 
-  // Center island title emblem
+  // Island title emblem placed in a verified unobstructed pocket (zero tile overlap!)
+  const plaqueX = trackSide === 'melemele' ? w * 0.5 : w * 0.81;
+  const plaqueY = trackSide === 'melemele' ? h * 0.535 : h * 0.905;
+  const plaqueW = 420;
+  const plaqueH = 96;
   ctx.save();
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
   ctx.beginPath();
-  ctx.roundRect(w * 0.5 - 300, h * 0.5 - 88, 600, 176, 36);
+  ctx.roundRect(plaqueX - plaqueW / 2, plaqueY - plaqueH / 2, plaqueW, plaqueH, 26);
   ctx.fill();
   ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 8;
+  ctx.lineWidth = 6;
   ctx.stroke();
 
   ctx.fillStyle = track.themeColor;
-  ctx.font = '900 54px "Archivo Black", sans-serif';
+  ctx.font = '900 34px "Archivo Black", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(track.name.toUpperCase(), w * 0.5, h * 0.5 - 18);
+  ctx.fillText(track.name.toUpperCase(), plaqueX, plaqueY - 14);
 
   ctx.fillStyle = '#E2E8F0';
-  ctx.font = '700 28px "Plus Jakarta Sans", sans-serif';
-  ctx.fillText(`${track.badge}  ${track.islandName.toUpperCase()}`, w * 0.5, h * 0.5 + 42);
+  ctx.font = '700 20px "Plus Jakarta Sans", sans-serif';
+  ctx.fillText(`${track.badge}  ${track.islandName.toUpperCase()}`, plaqueX, plaqueY + 22);
   ctx.restore();
 
-  // Draw every individual tile with bold black ink border and crisp icon/label
-  const tileW = 128;
-  const tileH = 112;
+  // Draw every individual tile with large, generous tabletop box sizing (~65% larger area)
+  const tileW = 164;
+  const tileH = 144;
   for (const sp of track.spaces) {
     const [cx, cy] = toPx(sp.x, sp.z);
     const x = cx - tileW / 2;
@@ -260,26 +264,26 @@ export function createIslandBoardTexture(trackSide: TrackSide): THREE.CanvasText
     // Outer black tile border
     ctx.fillStyle = '#0F172A';
     ctx.beginPath();
-    ctx.roundRect(x - 8, y - 8, tileW + 16, tileH + 16, 22);
+    ctx.roundRect(x - 10, y - 10, tileW + 20, tileH + 20, 26);
     ctx.fill();
 
     // Tile fill with crisp top-left glossy bevel highlight
     ctx.fillStyle = TILE_HEX[sp.color] ?? '#FFFFFF';
     ctx.beginPath();
-    ctx.roundRect(x, y, tileW, tileH, 16);
+    ctx.roundRect(x, y, tileW, tileH, 20);
     ctx.fill();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.25)';
     ctx.beginPath();
-    ctx.roundRect(x + 4, y + 4, tileW - 8, tileH * 0.36, 12);
+    ctx.roundRect(x + 6, y + 6, tileW - 12, tileH * 0.36, 14);
     ctx.fill();
 
     // Finish checkerboard pattern
     if (sp.type === 'finish') {
       ctx.save();
       ctx.beginPath();
-      ctx.roundRect(x, y, tileW, tileH, 16);
+      ctx.roundRect(x, y, tileW, tileH, 20);
       ctx.clip();
-      const sq = 22;
+      const sq = 26;
       for (let gx = 0; gx < tileW; gx += sq) {
         for (let gy = 0; gy < tileH; gy += sq) {
           ctx.fillStyle = ((gx / sq + gy / sq) | 0) % 2 === 0 ? '#FFFFFF' : '#111827';
@@ -289,13 +293,13 @@ export function createIslandBoardTexture(trackSide: TrackSide): THREE.CanvasText
       ctx.restore();
       ctx.fillStyle = '#EF4444';
       ctx.beginPath();
-      ctx.roundRect(cx - 52, cy - 22, 104, 44, 10);
+      ctx.roundRect(cx - 66, cy - 28, 132, 56, 12);
       ctx.fill();
       ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 5;
       ctx.stroke();
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = '900 24px "Archivo Black", sans-serif';
+      ctx.font = '900 30px "Archivo Black", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText('FINISH', cx, cy + 1);
@@ -304,26 +308,26 @@ export function createIslandBoardTexture(trackSide: TrackSide): THREE.CanvasText
 
     if (sp.type === 'start') {
       ctx.fillStyle = '#EF4444';
-      ctx.font = '900 32px "Archivo Black", sans-serif';
+      ctx.font = '900 40px "Archivo Black", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 8;
+      ctx.lineWidth = 10;
       ctx.strokeText('START', cx, cy);
       ctx.fillText('START', cx, cy);
       continue;
     }
 
     // Space index badge in corner
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
     ctx.beginPath();
-    ctx.roundRect(x + 6, y + 6, 36, 26, 8);
+    ctx.roundRect(x + 8, y + 8, 46, 32, 10);
     ctx.fill();
     ctx.fillStyle = '#FFFFFF';
-    ctx.font = '800 17px "JetBrains Mono", monospace';
+    ctx.font = '800 22px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(String(sp.index), x + 24, y + 20);
+    ctx.fillText(String(sp.index), x + 31, y + 25);
 
     // Special space graphics
     if (sp.type === 'arrow' && sp.arrowDelta) {

@@ -292,4 +292,38 @@ describe('70-Racer Alolan Pokémon expansion abilities', () => {
     moveRacer(state, kom, 1, { isMainMove: true, source: 'main' });
     expect(kom.tripped).toBe(false);
   });
+
+  it('pauses for MANUAL_MOVE when manualPieceMove is enabled for human players and resolves on placement', () => {
+    const state = setupRacingState([
+      { id: 'p1', name: 'Human', racerId: 'rowlet', pos: 2 },
+      { id: 'p2', name: 'Bot', racerId: 'popplio', pos: 0 },
+    ]);
+    state.settings.manualPieceMove = true;
+    state.players[1].isBot = true;
+
+    // Human rolls a 4 (rng = 0.55 -> floor(0.55*6)+1 = 4)
+    const rollRes = applyAction(state, 'p1', { type: 'ROLL_DIE' }, fixedRng([0.55]));
+    expect(rollRes.ok).toBe(true);
+    expect(state.pendingChoice?.type).toBe('MANUAL_MOVE');
+    expect(state.pendingChoice?.manualMoveFromSpace).toBe(2);
+    expect(state.pendingChoice?.manualMoveTargetSpace).toBe(6);
+    // Piece must NOT have moved automatically before placement
+    expect(state.activeRacers[0].position).toBe(2);
+
+    // Human drops piece on the 3D arrow
+    const placeRes = applyAction(
+      state,
+      'p1',
+      {
+        type: 'RESOLVE_CHOICE',
+        choiceId: state.pendingChoice!.id,
+        optionId: 'place',
+        spaceIndex: 6,
+      },
+      fixedRng([0.5])
+    );
+    expect(placeRes.ok).toBe(true);
+    expect(state.pendingChoice).toBeNull();
+    expect(state.activeRacers[0].position).toBe(6);
+  });
 });

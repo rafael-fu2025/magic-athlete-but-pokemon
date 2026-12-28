@@ -159,6 +159,7 @@ export interface GameSettings {
   trackSchedule: TrackSchedulePreset;
   doubleRacerThreePlayer: boolean;
   turnTimerSeconds: number;
+  manualPieceMove?: boolean;
 }
 
 export interface PlayerState {
@@ -205,7 +206,8 @@ export type PendingChoiceType =
   | 'CHOOSE_BRANCH'
   | 'DUEL_OFFER'
   | 'SUCKERFISH_OFFER'
-  | 'COPYCAT_TIE_PICK';
+  | 'COPYCAT_TIE_PICK'
+  | 'MANUAL_MOVE';
 
 export interface PendingChoice {
   id: string;
@@ -242,6 +244,12 @@ export interface PendingChoice {
   branchIsMainMove?: boolean;
   branchStartPos?: number;
   branchRollValue?: number;
+  // Tactile manual 3D piece placement context
+  manualMoveFromSpace?: number;
+  manualMoveTargetSpace?: number;
+  manualMoveSteps?: number;
+  manualMoveDieRoll?: number | null;
+  manualMoveRocketTrip?: boolean;
 }
 
 export interface RaceResult {

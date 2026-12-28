@@ -1553,6 +1553,53 @@ function executeDieRoll(
   finalizeMainMove(state, racer, roll, { overrideBaseMove: undefined, rocketTrip: false, predicted }, rng);
 }
 
+/** Preview the landing space for a forward main move (used to place the 3D Target Arrow). */
+function previewMainMoveTarget(
+  state: GameState,
+  racer: ActiveRacer,
+  delta: number,
+  dieRoll: number | null
+): number {
+  const track = TRACKS[state.currentTrack];
+  const eff = getEffectivePower(state, racer);
+  const effectiveRollForMountain = Math.max(dieRoll ?? state.lastDieRoll?.value ?? 0, delta);
+  const ignoresMountain =
+    eff === 'tapu_lele' || eff === 'tapu_bulu' || eff === 'solgaleo' || eff === 'celesteela';
+
+  let stepsLeft = delta;
+  let cursor = racer.position;
+  while (stepsLeft > 0) {
+    if (cursor >= 30) break;
+    const curSpace = track.spaces[cursor];
+    if (
+      curSpace?.type === 'branch' &&
+      curSpace.branchOptions &&
+      curSpace.branchOptions.length > 0
+    ) {
+      return cursor;
+    }
+    const nextPos = curSpace?.nextIndex !== undefined ? curSpace.nextIndex : cursor + 1;
+    const nextSpace = track.spaces[nextPos];
+    if (
+      !ignoresMountain &&
+      nextSpace?.type === 'mountain' &&
+      nextSpace.mountainMinRoll &&
+      effectiveRollForMountain < nextSpace.mountainMinRoll
+    ) {
+      break;
+    }
+    cursor = nextPos;
+    if (eff === 'leaptoad' && cursor < 30) {
+      const occupied = getActiveOnTrack(state).some(
+        (o) => o.instanceId !== racer.instanceId && o.position === cursor
+      );
+      if (occupied) continue;
+    }
+    stepsLeft -= 1;
+  }
+  return cursor;
+}
+
 function finalizeMainMove(
   state: GameState,
   racer: ActiveRacer,
@@ -1734,6 +1781,32 @@ function finalizeMainMove(
   }
 
   moveAmt = eff === 'solgaleo' ? Math.max(roll, moveAmt) : Math.max(0, moveAmt);
+
+  const ownerPlayer = getPlayer(state, racer.ownerId);
+  if (state.settings.manualPieceMove && moveAmt > 0 && ownerPlayer && !ownerPlayer.isBot) {
+    const targetSpace = previewMainMoveTarget(state, racer, moveAmt, dieRoll);
+    const spaceLabel = targetSpace === 30 ? 'FINISH' : `Space ${targetSpace}`;
+    state.pendingChoice = {
+      id: uid('choice'),
+      type: 'MANUAL_MOVE',
+      playerId: racer.ownerId,
+      racerInstanceId: racer.instanceId,
+      prompt: `Grab ${RACERS[racer.racerId].name} and place it on the 3D Arrow (${spaceLabel})!`,
+      options: [
+        {
+          id: 'place',
+          label: `Place on ${spaceLabel}`,
+          spaceIndex: targetSpace,
+        },
+      ],
+      manualMoveFromSpace: racer.position,
+      manualMoveTargetSpace: targetSpace,
+      manualMoveSteps: moveAmt,
+      manualMoveDieRoll: dieRoll,
+      manualMoveRocketTrip: opts.rocketTrip,
+    };
+    return;
+  }
 
   if (moveAmt > 0) {
     moveRacer(state, racer, moveAmt, { isMainMove: true, source: 'main' }, rng);
@@ -2141,6 +2214,44 @@ export function applyAction(
         return { ok: true };
       }
       return { ok: false, error: 'Unknown before-main-move option.' };
+    }
+
+    if (choice.type === 'MANUAL_MOVE') {
+      const steps = choice.manualMoveSteps ?? 0;
+      const roll = choice.manualMoveDieRoll ?? state.lastDieRoll?.value ?? 0;
+      const rocketTrip = Boolean(choice.manualMoveRocketTrip);
+      const eff = getEffectivePower(state, racer);
+      state.pendingChoice = null;
+
+      if (steps > 0) {
+        moveRacer(state, racer, steps, { isMainMove: true, source: 'main' }, rng);
+      }
+
+      if (
+        ((eff === 'blacephalon' && roll === 6) || (eff === 'pheromosa' && roll === 1)) &&
+        state.phase === 'RACING' &&
+        !racer.eliminated &&
+        racer.finishedPlace === null
+      ) {
+        racer.tripped = true;
+        addLog(state, 'power', `💥 ${RACERS[racer.racerId].name} faints after going all-out!`, {
+          racerId: racer.racerId,
+          playerId: racer.ownerId,
+        });
+      }
+
+      if (rocketTrip && state.phase === 'RACING' && !racer.eliminated && racer.finishedPlace === null) {
+        racer.tripped = true;
+        addLog(state, 'power', `🚀 Rocket Scientist goes KABLOOEY and trips after landing!`, {
+          racerId: racer.racerId,
+          playerId: racer.ownerId,
+        });
+      }
+
+      if (state.phase === 'RACING' && !state.pendingChoice) {
+        finishRacerTurn(state, racer, rng);
+      }
+      return { ok: true };
     }
 
     if (choice.type === 'ROLL_DECISION') {
