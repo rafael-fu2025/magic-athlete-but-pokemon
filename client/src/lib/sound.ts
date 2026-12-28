@@ -100,6 +100,14 @@ export const sfx = {
     tone(440, 0.08, 'triangle', 0.07, 0);
     tone(660, 0.12, 'triangle', 0.075, 0.06);
   },
+  dieBounce: (intensity = 1) => {
+    const vol = Math.max(0.015, Math.min(0.085, 0.065 * intensity));
+    noiseBurst(0.036, vol, 0, 1150 + (1 - intensity) * 650);
+    tone(190 + (1 - intensity) * 140, 0.035, 'triangle', vol * 0.55, 0, 110);
+  },
+  dieSettle: () => {
+    tone(520, 0.1, 'triangle', 0.065, 0, 740);
+  },
   roll: () => {
     // Crisp physical dice bounces timed to ~1.05s 3D tabletop tumble
     const clacks = [0.04, 0.18, 0.34, 0.52, 0.72, 0.9];
