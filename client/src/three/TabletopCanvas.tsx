@@ -19,8 +19,8 @@ import {
   createNameplateTexture,
   createPodiumLabelTexture,
   createSkyDomeTexture,
-  createStandeeTexture,
 } from './textures';
+import { createExtrudedPokemonMesh } from './StandeeBuilder';
 import { buildIslandLandmarks, type IslandLandmarkRig } from './LandmarksBuilder';
 import { sfx } from '../lib/sound';
 
@@ -30,7 +30,10 @@ interface TabletopCanvasProps {
   state: PublicGameState | null;
   viewerId: string | null;
   cameraPreset: CameraPreset;
+  canRoll?: boolean;
   onInspectRacer?: (racerId: RacerId) => void;
+  onManualRoll?: () => void;
+  onCompleteManualMove?: (choiceId: string, spaceIndex: number) => void;
 }
 
 const BOARD_W = 11.4;
@@ -46,11 +49,11 @@ function spaceToWorld(
 ): THREE.Vector3 {
   const track = TRACKS[trackSide];
   const sp = track.spaces[spaceIndex] ?? track.spaces[0];
-  const wx = sp.x * (BOARD_W * 0.45);
-  const wz = BOARD_CENTER_Z + sp.z * (BOARD_D * 0.44);
+  const wx = sp.x * (BOARD_W * 0.455);
+  const wz = BOARD_CENTER_Z + sp.z * (BOARD_D * 0.445);
   if (stackTotal <= 1) return new THREE.Vector3(wx, BOARD_H, wz);
   const angle = (stackOffset / stackTotal) * Math.PI * 2;
-  const r = 0.34;
+  const r = 0.38;
   return new THREE.Vector3(wx + Math.cos(angle) * r, BOARD_H, wz + Math.sin(angle) * r);
 }
 
@@ -110,9 +113,12 @@ function dieTargetRotation(value: number): THREE.Euler {
 }
 
 interface StandeeActor {
+  instanceId: string;
+  ownerId: string;
   group: THREE.Group;
   racerId: RacerId;
   standeeMesh: THREE.Mesh;
+  colliderMesh: THREE.Mesh;
   dizzyGroup: THREE.Group;
   spaceIndex: number;
   currentPos: THREE.Vector3;
@@ -138,19 +144,28 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
   state,
   viewerId,
   cameraPreset,
+  canRoll = false,
   onInspectRacer,
+  onManualRoll,
+  onCompleteManualMove,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stateRef = useRef<PublicGameState | null>(state);
   const viewerIdRef = useRef<string | null>(viewerId);
   const presetRef = useRef<CameraPreset>(cameraPreset);
+  const canRollRef = useRef<boolean>(canRoll);
   const inspectRef = useRef(onInspectRacer);
+  const manualRollRef = useRef(onManualRoll);
+  const completeManualMoveRef = useRef(onCompleteManualMove);
   const lastRollKeyRef = useRef<string>('');
 
   stateRef.current = state;
   viewerIdRef.current = viewerId;
   presetRef.current = cameraPreset;
+  canRollRef.current = canRoll;
   inspectRef.current = onInspectRacer;
+  manualRollRef.current = onManualRoll;
+  completeManualMoveRef.current = onCompleteManualMove;
 
   const syncSceneRef = useRef<((st: PublicGameState | null) => void) | null>(null);
   const applyCameraRef = useRef<((preset: CameraPreset) => void) | null>(null);
@@ -319,6 +334,61 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
     activeRing.visible = false;
     scene.add(activeRing);
 
+    // 3D Target Arrow Beacon (appears after die stops for manual grab-and-place movement!)
+    const targetArrowGroup = new THREE.Group();
+    const arrowMat = new THREE.MeshStandardMaterial({
+      color: '#FACC15',
+      emissive: '#CA8A04',
+      emissiveIntensity: 0.55,
+      roughness: 0.22,
+      metalness: 0.15,
+    });
+    const arrowRingMat = new THREE.MeshBasicMaterial({
+      color: '#FDE047',
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const arrowCone = new THREE.Mesh(new THREE.ConeGeometry(0.42, 0.72, 16), arrowMat);
+    arrowCone.rotation.x = Math.PI; // Point straight down at target tile
+    arrowCone.position.y = 1.45;
+    arrowCone.castShadow = true;
+    targetArrowGroup.add(arrowCone);
+
+    const arrowShaft = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.68, 16), arrowMat);
+    arrowShaft.position.y = 2.08;
+    arrowShaft.castShadow = true;
+    targetArrowGroup.add(arrowShaft);
+
+    const arrowGroundRing = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.66, 32), arrowRingMat);
+    arrowGroundRing.rotation.x = -Math.PI / 2;
+    arrowGroundRing.position.y = 0.04;
+    targetArrowGroup.add(arrowGroundRing);
+
+    const arrowHitMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.72, 0.72, 2.5, 16),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+    );
+    arrowHitMesh.position.y = 1.25;
+    targetArrowGroup.add(arrowHitMesh);
+
+    targetArrowGroup.visible = false;
+    scene.add(targetArrowGroup);
+
+    // Subtle ground drop reticle shown underneath a lifted/dragged Pokémon standee
+    const dragShadowRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.32, 0.48, 24),
+      new THREE.MeshBasicMaterial({
+        color: '#38BDF8',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.78,
+      })
+    );
+    dragShadowRing.rotation.x = -Math.PI / 2;
+    dragShadowRing.visible = false;
+    scene.add(dragShadowRing);
+
     // 5. 3D 1st/2nd/3rd Podium next to the active board (left side)
     const podiumGroup = new THREE.Group();
     podiumGroup.position.set(-8.65, 0, 0.4);
@@ -474,6 +544,20 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
     eastWall.position.x = TRAY_W / 2 + wallT / 2;
     trayGroup.add(eastWall);
 
+    const dieReadyRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.56, 0.76, 28),
+      new THREE.MeshBasicMaterial({
+        color: '#FDE047',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.82,
+      })
+    );
+    dieReadyRing.rotation.x = -Math.PI / 2;
+    dieReadyRing.position.set(0, TRAY_FLOOR_Y + 0.015, 0);
+    dieReadyRing.visible = false;
+    trayGroup.add(dieReadyRing);
+
     scene.add(trayGroup);
 
     // Realistic Rounded-Edge Clearcoat Acrylic 3D Die with Recessed Pips
@@ -501,6 +585,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
     // Rigid-body-style damped gravity, wall-bounce, friction & quaternion SLERP settle state
     const dieAnim = {
       active: false,
+      awaitingServerValue: false,
       elapsed: 0,
       settleStart: 0.98,
       duration: 1.48,
@@ -513,12 +598,79 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
       bounces: 0,
     };
 
-    const triggerDieRoll = (value: number, color: string) => {
+    // Tactile manual grab-and-toss state for the 3D Die
+    const dieDrag = {
+      active: false,
+      pos: new THREE.Vector3(TRAY_X, TRAY_FLOOR_Y + DIE_HALF, TRAY_Z),
+      samples: [] as Array<{ x: number; z: number; t: number }>,
+    };
+
+    // Tactile manual grab-and-place state for the player's 3D Pokémon Standee
+    const standeeDrag = {
+      active: false,
+      actor: null as StandeeActor | null,
+      choiceId: '',
+      targetSpace: 0,
+      targetWorld: new THREE.Vector3(),
+      originWorld: new THREE.Vector3(),
+      curWorld: new THREE.Vector3(),
+      velX: 0,
+      velZ: 0,
+      inSnapZone: false,
+    };
+
+    const setDieTargetFace = (value: number) => {
+      const yaw = (Math.random() - 0.5) * 0.45;
+      const baseEuler = dieTargetRotation(value);
+      const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+      const qFace = new THREE.Quaternion().setFromEuler(baseEuler);
+      dieAnim.targetQuat.copy(qYaw).multiply(qFace);
+    };
+
+    const launchManualDieToss = (
+      releasePos: THREE.Vector3,
+      throwVelX: number,
+      throwVelZ: number,
+      color: string
+    ) => {
       tableDie.material = makeDieMaterials(color);
       dieAnim.active = true;
+      dieAnim.awaitingServerValue = true;
       dieAnim.elapsed = 0;
       dieAnim.bounces = 0;
-      // Start slightly raised & back-left inside tray airspace
+      dieAnim.pos.copy(releasePos);
+      // Clamp release horizontally over tray so the die always lands inside the tray
+      dieAnim.pos.x = Math.max(TRAY_X - 1.1, Math.min(TRAY_X + 1.1, dieAnim.pos.x));
+      dieAnim.pos.z = Math.max(TRAY_Z - 0.95, Math.min(TRAY_Z + 0.95, dieAnim.pos.z));
+      dieAnim.pos.y = Math.max(TRAY_FLOOR_Y + DIE_HALF + 1.35, releasePos.y);
+
+      const speed = Math.hypot(throwVelX, throwVelZ);
+      const vx = speed > 0.35 ? Math.max(-5.5, Math.min(5.5, throwVelX)) : (Math.random() - 0.5) * 2.2;
+      const vz = speed > 0.35 ? Math.max(-5.5, Math.min(5.5, throwVelZ)) : (Math.random() - 0.5) * 2.2;
+      dieAnim.vel.set(vx, 0.8 + Math.min(1.6, speed * 0.22), vz);
+      dieAnim.angVel.set(
+        9.5 + Math.abs(vz) * 1.6 + Math.random() * 4.0,
+        7.5 + Math.random() * 4.0,
+        9.0 + Math.abs(vx) * 1.6 + Math.random() * 4.0
+      );
+      dieAnim.quat.copy(tableDie.quaternion);
+      dieAnim.settleQuat.copy(dieAnim.quat);
+      setDieTargetFace(1);
+    };
+
+    const triggerDieRoll = (value: number, color: string) => {
+      // If a manual player toss is already mid-flight, lock its landing face seamlessly without resetting!
+      if (dieAnim.active && dieAnim.awaitingServerValue) {
+        tableDie.material = makeDieMaterials(color);
+        setDieTargetFace(value);
+        dieAnim.awaitingServerValue = false;
+        return;
+      }
+      tableDie.material = makeDieMaterials(color);
+      dieAnim.active = true;
+      dieAnim.awaitingServerValue = false;
+      dieAnim.elapsed = 0;
+      dieAnim.bounces = 0;
       dieAnim.pos.set(
         TRAY_X - 0.62 + (Math.random() - 0.5) * 0.25,
         TRAY_FLOOR_Y + DIE_HALF + 2.35,
@@ -537,12 +689,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
       dieAnim.quat.setFromEuler(
         new THREE.Euler(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI)
       );
-      // Add slight natural yaw around Y so resting die angle looks organic
-      const yaw = (Math.random() - 0.5) * 0.45;
-      const baseEuler = dieTargetRotation(value);
-      const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
-      const qFace = new THREE.Quaternion().setFromEuler(baseEuler);
-      dieAnim.targetQuat.copy(qYaw).multiply(qFace);
+      setDieTargetFace(value);
       dieAnim.settleQuat.copy(dieAnim.quat);
     };
 
@@ -750,20 +897,19 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
           baseMesh.receiveShadow = true;
           group.add(baseMesh);
 
-          const standeeMat = new THREE.MeshStandardMaterial({
-            map: createStandeeTexture(r.racerId, pColor),
-            transparent: true,
-            alphaTest: 0.2,
-            side: THREE.DoubleSide,
-            roughness: 0.28,
-          });
-          const standeeMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.18, 1.18), standeeMat);
-          standeeMesh.position.y = 0.72;
-          standeeMesh.castShadow = true;
+          const standeeMesh = createExtrudedPokemonMesh(r.racerId, pColor);
+          standeeMesh.position.y = 0.16;
           group.add(standeeMesh);
 
+          const colliderMesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.56, 0.56, 1.5, 12),
+            new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+          );
+          colliderMesh.position.y = 0.78;
+          group.add(colliderMesh);
+
           const dizzyGroup = new THREE.Group();
-          dizzyGroup.position.y = 1.42;
+          dizzyGroup.position.y = 1.55;
           dizzyGroup.visible = false;
           const starGeo = new THREE.OctahedronGeometry(0.09, 0);
           const starMat = new THREE.MeshBasicMaterial({ color: '#FDE047' });
@@ -779,9 +925,12 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
           standeesGroup.add(group);
 
           actor = {
+            instanceId: r.instanceId,
+            ownerId: r.ownerId,
             group,
             racerId: r.racerId,
             standeeMesh,
+            colliderMesh,
             dizzyGroup,
             spaceIndex: r.position,
             currentPos: desiredPos.clone(),
@@ -824,7 +973,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
           actor.finishedPlace = r.finishedPlace;
         }
 
-        clickableMeshes.push({ mesh: actor.standeeMesh, racerId: r.racerId, baseY: 0.72 });
+        clickableMeshes.push({ mesh: actor.standeeMesh, racerId: r.racerId, baseY: 0.16 });
       }
 
       if (st.currentTurnRacerInstanceId) {
@@ -849,24 +998,176 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
     syncSceneRef.current = syncScene;
     syncScene(stateRef.current);
 
-    // 10. Raycasting for 3D Card & Standee Hover Lift + Click Zoom
+    // 10. Raycasting for Manual 3D Die Grab-and-Toss, Standee Grab-and-Place & Card Inspect
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
+    const dieDragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(TRAY_FLOOR_Y + DIE_HALF + 1.85));
+    const boardDragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(BOARD_H + 0.05));
+    const dragHitPt = new THREE.Vector3();
     let downX = 0;
     let downY = 0;
+
+    const updatePointerNdc = (e: PointerEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+    };
+
+    const getMyManualMoveChoice = () => {
+      const st = stateRef.current;
+      const vid = viewerIdRef.current;
+      if (!st || !vid || !st.pendingChoice) return null;
+      if (st.pendingChoice.type !== 'MANUAL_MOVE') return null;
+      if (st.pendingChoice.playerId !== vid) return null;
+      if (dieAnim.active) return null; // Wait until the 3D die stops before moving!
+      return st.pendingChoice;
+    };
 
     const onPointerDown = (e: PointerEvent) => {
       downX = e.clientX;
       downY = e.clientY;
       camTransitioning = false;
+      updatePointerNdc(e);
+
+      // A) Grab 3D Die to manually shake & toss when it's our turn to roll!
+      if (canRollRef.current && !dieAnim.active && !dieDrag.active) {
+        const dieHits = raycaster.intersectObjects([tableDie, trayFloor], false);
+        if (dieHits.length > 0) {
+          dieDrag.active = true;
+          controls.enabled = false;
+          dieDrag.pos.set(tableDie.position.x, TRAY_FLOOR_Y + DIE_HALF + 1.85, tableDie.position.z);
+          dieDrag.samples = [{ x: dieDrag.pos.x, z: dieDrag.pos.z, t: performance.now() }];
+          sfx.click();
+          renderer.domElement.style.cursor = 'grabbing';
+          return;
+        }
+      }
+
+      // B) Grab our 3D Pokémon Standee to place it on the 3D Target Arrow!
+      const manualChoice = getMyManualMoveChoice();
+      if (manualChoice && manualChoice.manualMoveTargetSpace !== undefined) {
+        const myActor = standees.get(manualChoice.racerInstanceId);
+        if (myActor) {
+          const pieceHits = raycaster.intersectObjects([myActor.colliderMesh, myActor.standeeMesh], false);
+          if (pieceHits.length > 0) {
+            const st = stateRef.current!;
+            standeeDrag.active = true;
+            standeeDrag.actor = myActor;
+            standeeDrag.choiceId = manualChoice.id;
+            standeeDrag.targetSpace = manualChoice.manualMoveTargetSpace;
+            standeeDrag.targetWorld.copy(spaceToWorld(st.currentTrack, manualChoice.manualMoveTargetSpace));
+            standeeDrag.originWorld.copy(myActor.targetPos);
+            standeeDrag.curWorld.copy(myActor.targetPos);
+            standeeDrag.velX = 0;
+            standeeDrag.velZ = 0;
+            standeeDrag.inSnapZone = false;
+            controls.enabled = false;
+            sfx.cardFlip();
+            renderer.domElement.style.cursor = 'grabbing';
+            return;
+          }
+        }
+      }
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      // Finish manual 3D Die toss
+      if (dieDrag.active) {
+        dieDrag.active = false;
+        controls.enabled = true;
+        renderer.domElement.style.cursor = 'grab';
+
+        const now = performance.now();
+        const recent = dieDrag.samples.filter((s) => now - s.t <= 140);
+        let vx = 0;
+        let vz = 0;
+        if (recent.length >= 2) {
+          const first = recent[0];
+          const last = recent[recent.length - 1];
+          const dtSec = Math.max(0.02, (last.t - first.t) / 1000);
+          vx = (last.x - first.x) / dtSec;
+          vz = (last.z - first.z) / dtSec;
+        }
+        const st = stateRef.current;
+        const me = st?.players.find((p) => p.id === viewerIdRef.current);
+        launchManualDieToss(dieDrag.pos, vx * 0.72, vz * 0.72, me?.color ?? '#7C3AED');
+        manualRollRef.current?.();
+        return;
+      }
+
+      // Finish manual 3D Pokémon Standee placement
+      if (standeeDrag.active && standeeDrag.actor) {
+        const actor = standeeDrag.actor;
+        const dist = Math.hypot(
+          standeeDrag.curWorld.x - standeeDrag.targetWorld.x,
+          standeeDrag.curWorld.z - standeeDrag.targetWorld.z
+        );
+        const choiceId = standeeDrag.choiceId;
+        const targetSpace = standeeDrag.targetSpace;
+        const targetWorld = standeeDrag.targetWorld.clone();
+        const originWorld = standeeDrag.originWorld.clone();
+
+        standeeDrag.active = false;
+        standeeDrag.actor = null;
+        standeeDrag.inSnapZone = false;
+        dragShadowRing.visible = false;
+        controls.enabled = true;
+        renderer.domElement.style.cursor = 'grab';
+
+        if (dist <= 1.55) {
+          // Snap cleanly onto the 3D Target Arrow tile!
+          actor.spaceIndex = targetSpace;
+          actor.currentPos.copy(targetWorld);
+          actor.startPos.copy(targetWorld);
+          actor.targetPos.copy(targetWorld);
+          actor.waypoints = [];
+          actor.hopT = 1;
+          actor.squashT = 0;
+          actor.group.position.copy(targetWorld);
+          actor.group.rotation.set(0, 0, 0);
+          sfx.hop(3);
+          spawnLandingSparks(targetWorld, '#22C55E', 10);
+          completeManualMoveRef.current?.(choiceId, targetSpace);
+        } else {
+          // Spring back smoothly to starting tile
+          actor.startPos.copy(standeeDrag.curWorld);
+          actor.targetPos.copy(originWorld);
+          actor.waypoints = [];
+          actor.hopT = 0;
+          actor.group.rotation.set(0, 0, 0);
+        }
+        return;
+      }
+
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointer, camera);
+      updatePointerNdc(e);
+
+      // Quick tap directly on 3D Target Arrow also places the piece (accessibility/touch fallback)
+      const manualChoice = getMyManualMoveChoice();
+      if (manualChoice && manualChoice.manualMoveTargetSpace !== undefined && targetArrowGroup.visible) {
+        const arrowHits = raycaster.intersectObjects([arrowHitMesh, arrowCone, arrowShaft], false);
+        if (arrowHits.length > 0) {
+          const myActor = standees.get(manualChoice.racerInstanceId);
+          const st = stateRef.current!;
+          const targetWorld = spaceToWorld(st.currentTrack, manualChoice.manualMoveTargetSpace);
+          if (myActor) {
+            myActor.spaceIndex = manualChoice.manualMoveTargetSpace;
+            myActor.currentPos.copy(targetWorld);
+            myActor.startPos.copy(targetWorld);
+            myActor.targetPos.copy(targetWorld);
+            myActor.waypoints = [];
+            myActor.hopT = 1;
+            myActor.squashT = 0;
+            myActor.group.position.copy(targetWorld);
+            spawnLandingSparks(targetWorld, '#22C55E', 10);
+          }
+          sfx.hop(3);
+          completeManualMoveRef.current?.(manualChoice.id, manualChoice.manualMoveTargetSpace);
+          return;
+        }
+      }
+
       const hits = raycaster.intersectObjects(clickableMeshes.map((c) => c.mesh), false);
       if (hits.length > 0) {
         const entry = clickableMeshes.find((c) => c.mesh === hits[0].object);
@@ -878,10 +1179,76 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
     };
 
     const onPointerMove = (e: PointerEvent) => {
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      raycaster.setFromCamera(pointer, camera);
+      updatePointerNdc(e);
+
+      if (dieDrag.active) {
+        if (raycaster.ray.intersectPlane(dieDragPlane, dragHitPt)) {
+          const prevX = dieDrag.pos.x;
+          const prevZ = dieDrag.pos.z;
+          // Keep grabbed die within generous airspace above tray
+          dieDrag.pos.x = Math.max(TRAY_X - 1.5, Math.min(TRAY_X + 1.5, dragHitPt.x));
+          dieDrag.pos.z = Math.max(TRAY_Z - 1.35, Math.min(TRAY_Z + 1.35, dragHitPt.z));
+          dieDrag.pos.y = TRAY_FLOOR_Y + DIE_HALF + 1.85;
+          const dx = dieDrag.pos.x - prevX;
+          const dz = dieDrag.pos.z - prevZ;
+          tableDie.rotation.x += dz * 2.2;
+          tableDie.rotation.z -= dx * 2.2;
+          const now = performance.now();
+          dieDrag.samples.push({ x: dieDrag.pos.x, z: dieDrag.pos.z, t: now });
+          if (dieDrag.samples.length > 10) dieDrag.samples.shift();
+        }
+        renderer.domElement.style.cursor = 'grabbing';
+        return;
+      }
+
+      if (standeeDrag.active && standeeDrag.actor) {
+        if (raycaster.ray.intersectPlane(boardDragPlane, dragHitPt)) {
+          const nextX = Math.max(-BOARD_W * 0.56, Math.min(BOARD_W * 0.56, dragHitPt.x));
+          const nextZ = Math.max(BOARD_CENTER_Z - BOARD_D * 0.56, Math.min(BOARD_CENTER_Z + BOARD_D * 0.56, dragHitPt.z));
+          standeeDrag.velX = nextX - standeeDrag.curWorld.x;
+          standeeDrag.velZ = nextZ - standeeDrag.curWorld.z;
+          standeeDrag.curWorld.set(nextX, BOARD_H, nextZ);
+          const dist = Math.hypot(
+            nextX - standeeDrag.targetWorld.x,
+            nextZ - standeeDrag.targetWorld.z
+          );
+          standeeDrag.inSnapZone = dist <= 1.55;
+        }
+        renderer.domElement.style.cursor = 'grabbing';
+        return;
+      }
+
+      // Hover feedback for grabbable Die, grabbable Standee, 3D Target Arrow, or inspectable Cards
+      if (canRollRef.current && !dieAnim.active) {
+        const dieHits = raycaster.intersectObjects([tableDie, trayFloor], false);
+        if (dieHits.length > 0) {
+          hoveredMesh = tableDie;
+          renderer.domElement.style.cursor = 'grab';
+          return;
+        }
+      }
+
+      const manualChoice = getMyManualMoveChoice();
+      if (manualChoice) {
+        const myActor = standees.get(manualChoice.racerInstanceId);
+        if (myActor) {
+          const pHits = raycaster.intersectObjects([myActor.colliderMesh, myActor.standeeMesh], false);
+          if (pHits.length > 0) {
+            hoveredMesh = myActor.standeeMesh;
+            renderer.domElement.style.cursor = 'grab';
+            return;
+          }
+        }
+        if (targetArrowGroup.visible) {
+          const aHits = raycaster.intersectObjects([arrowHitMesh, arrowCone], false);
+          if (aHits.length > 0) {
+            hoveredMesh = null;
+            renderer.domElement.style.cursor = 'pointer';
+            return;
+          }
+        }
+      }
+
       const hits = raycaster.intersectObjects(clickableMeshes.map((c) => c.mesh), false);
       hoveredMesh = hits.length > 0 ? hits[0].object : null;
       renderer.domElement.style.cursor = hoveredMesh ? 'pointer' : 'grab';
@@ -938,6 +1305,40 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
         activeRing.scale.set(s, s, 1);
       }
 
+      // Die tray grab-to-roll ready pulse
+      const showDieReady = canRollRef.current && !dieAnim.active && !dieDrag.active;
+      dieReadyRing.visible = showDieReady;
+      if (showDieReady) {
+        const ds = 1 + Math.sin(elapsed * 4.8) * 0.12;
+        dieReadyRing.scale.set(ds, ds, 1);
+      }
+
+      // 3D Target Arrow Beacon (shown ONLY after the die stops when human must place their piece!)
+      const mc = getMyManualMoveChoice();
+      if (mc && mc.manualMoveTargetSpace !== undefined && stNow) {
+        const dest = spaceToWorld(stNow.currentTrack, mc.manualMoveTargetSpace);
+        targetArrowGroup.visible = true;
+        targetArrowGroup.position.set(dest.x, BOARD_H, dest.z);
+        const bob = Math.sin(elapsed * 5.4) * 0.22;
+        arrowCone.position.y = 1.45 + bob;
+        arrowShaft.position.y = 2.08 + bob;
+        arrowCone.rotation.y = elapsed * 2.2;
+        const ringScale = standeeDrag.inSnapZone
+          ? 1.25 + Math.sin(elapsed * 12) * 0.08
+          : 1 + Math.sin(elapsed * 4.5) * 0.12;
+        arrowGroundRing.scale.set(ringScale, ringScale, 1);
+        arrowMat.color.set(standeeDrag.inSnapZone ? '#22C55E' : '#FACC15');
+        arrowMat.emissive.set(standeeDrag.inSnapZone ? '#15803D' : '#CA8A04');
+        arrowRingMat.color.set(standeeDrag.inSnapZone ? '#4ADE80' : '#FDE047');
+      } else {
+        targetArrowGroup.visible = false;
+      }
+
+      // Position grabbed 3D Die smoothly while player shakes/drags it
+      if (dieDrag.active) {
+        tableDie.position.lerp(dieDrag.pos, Math.min(1, dt * 22));
+      }
+
       // Hover lift on 3D cards & standees
       for (const item of clickableMeshes) {
         const goalY = item.mesh === hoveredMesh ? item.baseY + 0.18 : item.baseY;
@@ -946,6 +1347,22 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
 
       // Animate Pokémon Standees (sequential tile-by-tile hops + squash & stretch + sparks + FAINT!)
       for (const actor of standees.values()) {
+        if (standeeDrag.active && standeeDrag.actor === actor) {
+          const liftPos = new THREE.Vector3(
+            standeeDrag.curWorld.x,
+            BOARD_H + 1.15,
+            standeeDrag.curWorld.z
+          );
+          actor.group.position.lerp(liftPos, Math.min(1, dt * 22));
+          actor.group.rotation.z = Math.max(-0.32, Math.min(0.32, -standeeDrag.velX * 1.4));
+          actor.group.rotation.x = Math.max(-0.32, Math.min(0.32, standeeDrag.velZ * 1.4));
+          dragShadowRing.visible = true;
+          dragShadowRing.position.set(actor.group.position.x, BOARD_H + 0.035, actor.group.position.z);
+          continue;
+        } else {
+          actor.group.rotation.x *= Math.pow(0.05, dt);
+          actor.group.rotation.z *= Math.pow(0.05, dt);
+        }
         if (actor.hopDelay > 0) {
           actor.hopDelay = Math.max(0, actor.hopDelay - dt);
           if (actor.hopDelay === 0 && actor.waypoints.length > 0 && actor.hopT >= 1) {

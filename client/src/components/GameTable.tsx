@@ -167,7 +167,17 @@ export const GameTable: React.FC<GameTableProps> = ({
         state={state}
         viewerId={myPlayerId}
         cameraPreset={cameraPreset}
+        canRoll={canIRoll}
         onInspectRacer={(rid) => setInspectedRacer(rid)}
+        onManualRoll={() => onAction({ type: 'ROLL_DIE' })}
+        onCompleteManualMove={(choiceId, spaceIndex) =>
+          onAction({
+            type: 'RESOLVE_CHOICE',
+            choiceId,
+            optionId: 'place',
+            spaceIndex,
+          })
+        }
       />
 
       <ConfettiOverlay
@@ -466,7 +476,7 @@ export const GameTable: React.FC<GameTableProps> = ({
       {/* BOTTOM FLOATING ACTION DOCK (PRE_RACE & RACING) */}
       {(state.phase === 'RACING' || state.phase === 'PRE_RACE') && (
         <div className="pointer-events-none fixed inset-x-0 bottom-3 z-20 flex flex-col items-center gap-2 px-3">
-          {isMyPendingChoice && state.pendingChoice && (
+          {isMyPendingChoice && state.pendingChoice && state.pendingChoice.type !== 'MANUAL_MOVE' && (
             <div className="pointer-events-auto w-full max-w-2xl rounded-2xl border-[3px] border-slate-950 bg-[#FFFDF7]/95 p-3 shadow-[6px_6px_0px_#0f172a] backdrop-blur">
               <div className="mb-2 text-center font-display text-sm font-black text-slate-950">
                 {state.pendingChoice.prompt}
@@ -529,14 +539,45 @@ export const GameTable: React.FC<GameTableProps> = ({
               </div>
             )}
 
-            {canIRoll ? (
-              <button
-                type="button"
-                onClick={() => onAction({ type: 'ROLL_DIE' })}
-                className="rounded-2xl border-[3px] border-slate-950 bg-rose-500 px-6 py-2.5 font-display text-base font-black uppercase tracking-wide text-white shadow-[4px_4px_0px_#0f172a] transition hover:-translate-y-0.5 hover:bg-rose-400 active:translate-y-0"
-              >
-                🎲 ROLL 3D DIE <span className="ml-1 text-[10px] opacity-80">[SPACE]</span>
-              </button>
+            {isMyPendingChoice && state.pendingChoice?.type === 'MANUAL_MOVE' ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="rounded-2xl border-[3px] border-slate-950 bg-emerald-400 px-4 py-2 font-display text-sm font-black uppercase tracking-wide text-slate-950 shadow-[4px_4px_0px_#0f172a]">
+                  ✋ Grab Your Pokémon &amp; Place on the 3D Arrow (
+                  {state.pendingChoice.manualMoveTargetSpace === 30
+                    ? 'FINISH'
+                    : `Space ${state.pendingChoice.manualMoveTargetSpace}`}
+                  )
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    sfx.hop(2);
+                    onAction({
+                      type: 'RESOLVE_CHOICE',
+                      choiceId: state.pendingChoice!.id,
+                      optionId: 'place',
+                      spaceIndex: state.pendingChoice!.manualMoveTargetSpace,
+                    });
+                  }}
+                  className="rounded-xl border-2 border-slate-950 bg-white px-3 py-2 text-xs font-extrabold text-slate-950 shadow-[3px_3px_0px_#0f172a] hover:bg-yellow-100"
+                  title="Quick-place onto the arrow if on touch/trackpad"
+                >
+                  Snap Place
+                </button>
+              </div>
+            ) : canIRoll ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="rounded-2xl border-[3px] border-slate-950 bg-yellow-300 px-4 py-2 font-display text-sm font-black uppercase tracking-wide text-slate-950 shadow-[4px_4px_0px_#0f172a]">
+                  ✋ Grab &amp; Toss the 3D Die
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onAction({ type: 'ROLL_DIE' })}
+                  className="rounded-xl border-2 border-slate-950 bg-rose-500 px-3.5 py-2 text-xs font-black uppercase text-white shadow-[3px_3px_0px_#0f172a] transition hover:-translate-y-0.5 hover:bg-rose-400 active:translate-y-0"
+                >
+                  🎲 Quick Toss <span className="ml-0.5 text-[10px] opacity-80">[SPACE]</span>
+                </button>
+              </div>
             ) : (
               <div className="px-3 py-1.5 text-xs font-extrabold text-slate-700">
                 {state.pendingChoice
@@ -550,7 +591,7 @@ export const GameTable: React.FC<GameTableProps> = ({
           </div>
 
           <div className="hidden rounded-full bg-slate-950/75 px-3 py-0.5 text-[10px] font-bold text-slate-200 backdrop-blur sm:block">
-            Drag to orbit • Scroll to zoom • Keys 1–5 camera • Click any 3D Pokémon or card to inspect
+            Grab &amp; toss 3D die • Grab Pokémon &amp; drop on 3D arrow • Drag table to orbit • Keys 1–5 camera
           </div>
         </div>
       )}

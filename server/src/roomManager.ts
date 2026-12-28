@@ -82,7 +82,7 @@ export class RoomManager {
     const state = createInitialGameState(
       code,
       { id: playerId, name: playerName.trim().slice(0, 20) || 'Player 1', avatarId },
-      settings
+      { manualPieceMove: true, ...settings }
     );
     const room: RoomRecord = {
       code,

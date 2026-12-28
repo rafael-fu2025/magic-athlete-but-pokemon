@@ -117,6 +117,15 @@ export function chooseBotAction(state: GameState, botId: string): GameAction | n
       return { type: 'RESOLVE_CHOICE', choiceId: c.id, optionId: 'roll' };
     }
 
+    if (c.type === 'MANUAL_MOVE') {
+      return {
+        type: 'RESOLVE_CHOICE',
+        choiceId: c.id,
+        optionId: 'place',
+        spaceIndex: c.manualMoveTargetSpace,
+      };
+    }
+
     if (c.type === 'ROLL_DECISION') {
       const roll = c.currentRoll ?? 3;
       const alch = opts.find((o) => o.id === 'alchemist_4');
