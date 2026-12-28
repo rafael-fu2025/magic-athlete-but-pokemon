@@ -1,3 +1,4 @@
+import { TabletopCanvas } from '../three/TabletopCanvas';
 import { useState } from 'react';
 import {
   RACERS,

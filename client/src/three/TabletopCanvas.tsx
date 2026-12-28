@@ -17,6 +17,7 @@ import {
   createNameplateTexture,
   createStandeeTexture,
 } from './textures';
+import { buildIslandLandmarks, type IslandLandmarkRig } from './LandmarksBuilder';
 
 export type CameraPreset = 'table' | 'board' | 'follow' | 'seat';
 
@@ -203,6 +204,10 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
       stagedBoardsGroup.add(m);
     }
 
+    // 3D Island Landmarks mounted on active board
+    let currentLandmarkTrack: TrackSide | null = null;
+    let landmarkRig: IslandLandmarkRig | null = null;
+
     // Active tile pulsing highlight ring
     const ringGeo = new THREE.RingGeometry(0.46, 0.62, 32);
     const ringMat = new THREE.MeshBasicMaterial({
@@ -362,6 +367,12 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
       const currentTrack: TrackSide = st?.currentTrack ?? 'melemele';
       activeBoardMat.map = createIslandBoardTexture(currentTrack);
       activeBoardMat.needsUpdate = true;
+      if (currentLandmarkTrack !== currentTrack) {
+        if (landmarkRig) scene.remove(landmarkRig.group);
+        landmarkRig = buildIslandLandmarks(currentTrack, BOARD_H, BOARD_CENTER_Z);
+        scene.add(landmarkRig.group);
+        currentLandmarkTrack = currentTrack;
+      }
 
       // Arrange other 3 staged island boards neatly behind the player mats
       const otherSides = ALL_TRACK_SIDES.filter((s) => s !== currentTrack);
@@ -738,6 +749,7 @@ export const TabletopCanvas: React.FC<TabletopCanvasProps> = ({
         }
       }
 
+      landmarkRig?.update(elapsed, dt);
       renderer.render(scene, camera);
     };
     animate();

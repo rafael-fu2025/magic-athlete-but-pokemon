@@ -569,10 +569,14 @@ function resolveStopTriggers(state: GameState, stoppedRacer: ActiveRacer, rng: R
   const track = TRACKS[state.currentTrack];
   const space = track.spaces[stoppedRacer.position];
   if (space) {
+    const stoppedEff = getEffectivePower(state, stoppedRacer);
     if (space.type === 'z_crystal') {
-      awardBronzePoints(state, stoppedRacer.ownerId, 1, `Z-Crystal space ${space.index}`);
+      const pts = stoppedEff === 'palossand' ? 2 : 1;
+      awardBronzePoints(state, stoppedRacer.ownerId, pts, `Z-Crystal space ${space.index}`);
     } else if (space.type === 'faint') {
-      if (!stoppedRacer.tripped) {
+      const faintImmune =
+        stoppedEff === 'rowlet' || stoppedEff === 'komala' || stoppedEff === 'tapu_fini';
+      if (!stoppedRacer.tripped && !faintImmune) {
         stoppedRacer.tripped = true;
         addLog(
           state,
@@ -582,17 +586,27 @@ function resolveStopTriggers(state: GameState, stoppedRacer: ActiveRacer, rng: R
         );
       }
     } else if (space.type === 'arrow' && space.arrowDelta) {
-      addLog(
-        state,
-        'track',
-        `➡️ ${RACERS[stoppedRacer.racerId].name} hits a ${space.arrowDelta > 0 ? `+${space.arrowDelta}` : space.arrowDelta} arrow on space ${space.index}!`,
-        { racerId: stoppedRacer.racerId, playerId: stoppedRacer.ownerId }
-      );
-      if (state.loopGuardCounter < 24) {
-        state.loopGuardCounter += 1;
-        moveRacer(state, stoppedRacer, space.arrowDelta, { isMainMove: false, source: 'track' }, rng);
+      if (stoppedEff === 'celesteela' && space.arrowDelta < 0) {
+        addLog(
+          state,
+          'power',
+          `🚀 Celesteela ignores the ${space.arrowDelta} arrow on space ${space.index}!`,
+          { racerId: stoppedRacer.racerId, playerId: stoppedRacer.ownerId }
+        );
+      } else {
+        const delta = stoppedEff === 'popplio' ? space.arrowDelta + 1 : space.arrowDelta;
+        addLog(
+          state,
+          'track',
+          `➡️ ${RACERS[stoppedRacer.racerId].name} hits a ${delta > 0 ? `+${delta}` : delta} arrow on space ${space.index}!`,
+          { racerId: stoppedRacer.racerId, playerId: stoppedRacer.ownerId }
+        );
+        if (state.loopGuardCounter < 24) {
+          state.loopGuardCounter += 1;
+          moveRacer(state, stoppedRacer, delta, { isMainMove: false, source: 'track' }, rng);
+        }
+        return;
       }
-      return; // Arrow moved racer to a new space, whose own stop triggers already fired
     }
   }
 
@@ -634,6 +648,54 @@ function resolveStopTriggers(state: GameState, stoppedRacer: ActiveRacer, rng: R
           { racerId: r.racerId, playerId: r.ownerId }
         );
         triggerScoochers(state, r, 'Baba Yaga', rng);
+      }
+    }
+
+    // Gumshoos: whenever another racer moves onto my space, I immediately move +2
+    if (
+      eff === 'gumshoos' &&
+      r.instanceId !== stoppedRacer.instanceId &&
+      r.position === stoppedRacer.position &&
+      stoppedRacer.position > 0 &&
+      state.loopGuardCounter < 24
+    ) {
+      state.loopGuardCounter += 1;
+      addLog(state, 'power', `🕵️ Gumshoos STAKEOUT triggers (+2)!`, { racerId: r.racerId, playerId: r.ownerId });
+      moveRacer(state, r, 2, { isMainMove: false, source: 'power' }, rng);
+    }
+
+    // Turtonator: if another racer lands on my space, they move -2 immediately
+    if (
+      eff === 'turtonator' &&
+      r.instanceId !== stoppedRacer.instanceId &&
+      r.position === stoppedRacer.position &&
+      stoppedRacer.position > 0 &&
+      state.loopGuardCounter < 24
+    ) {
+      state.loopGuardCounter += 1;
+      addLog(state, 'power', `🐢 Turtonator SHELL TRAP blasts ${RACERS[stoppedRacer.racerId].name} -2!`, {
+        racerId: r.racerId,
+        playerId: r.ownerId,
+      });
+      moveRacer(state, stoppedRacer, -2, { isMainMove: false, source: 'power' }, rng);
+    }
+
+    // Nihilego: when I land on another racer's space, they move -1 and I move +1
+    if (
+      eff === 'nihilego' &&
+      r.instanceId === stoppedRacer.instanceId &&
+      stoppedRacer.position > 0 &&
+      state.loopGuardCounter < 24
+    ) {
+      const victim = racersOnSameSpace.find((o) => o.instanceId !== r.instanceId);
+      if (victim) {
+        state.loopGuardCounter += 1;
+        addLog(state, 'power', `🪼 Nihilego siphons momentum from ${RACERS[victim.racerId].name} (-1 / +1)!`, {
+          racerId: r.racerId,
+          playerId: r.ownerId,
+        });
+        moveRacer(state, victim, -1, { isMainMove: false, source: 'power' }, rng);
+        moveRacer(state, r, 1, { isMainMove: false, source: 'power' }, rng);
       }
     }
 
@@ -780,8 +842,11 @@ export function moveRacer(
       const nextPos = curSpace?.nextIndex !== undefined ? curSpace.nextIndex : cursor + 1;
       const nextSpace = track.spaces[nextPos];
 
-      // Mountain check (6+ TO PASS on Ula'ula Uproar)
+      // Mountain check (6+ TO PASS on Ula'ula Uproar; bypassed by Tapu Lele, Tapu Bulu, Solgaleo, Celesteela)
+      const ignoresMountain =
+        eff === 'tapu_lele' || eff === 'tapu_bulu' || eff === 'solgaleo' || eff === 'celesteela';
       if (
+        !ignoresMountain &&
         nextSpace?.type === 'mountain' &&
         nextSpace.mountainMinRoll &&
         effectiveRollForMountain < nextSpace.mountainMinRoll
@@ -898,6 +963,59 @@ export function moveRacer(
       if (state.loopGuardCounter < 24) {
         state.loopGuardCounter += 1;
         moveRacer(state, passed, -2, { isMainMove: false, source: 'power' }, rng);
+      }
+    }
+  }
+
+  // Drampa: whenever pushed backward, gain +1 Z-Crystal point
+  if (delta < 0 && eff === 'drampa') {
+    awardBronzePoints(state, racer.ownerId, 1, 'Drampa Berserk');
+  }
+
+  // Additional Alolan passing hooks (Araquanid, Golisopod, Salazzle, Dhelmise, Kartana)
+  if (passedRacers.length > 0 && state.phase === 'RACING') {
+    if (eff === 'salazzle') {
+      awardBronzePoints(state, racer.ownerId, 1, 'Salazzle Corrosion');
+    }
+    if (eff === 'kartana' && passedRacers.length === 1 && state.loopGuardCounter < 24) {
+      state.loopGuardCounter += 1;
+      addLog(state, 'power', `⚔️ Kartana LEAF BLADE slices past 1 rival for +1!`, {
+        racerId: racer.racerId,
+        playerId: racer.ownerId,
+      });
+      moveRacer(state, racer, 1, { isMainMove: false, source: 'power' }, rng);
+    }
+    const leaders = getLeadRacers(state);
+    for (const passed of passedRacers) {
+      if (state.phase !== 'RACING') break;
+      const pEff = getEffectivePower(state, passed);
+      if (pEff === 'araquanid' && state.loopGuardCounter < 24) {
+        state.loopGuardCounter += 1;
+        addLog(state, 'power', `🕷️ Araquanid STICKY WEB pulls ${RACERS[racer.racerId].name} -1!`, {
+          racerId: passed.racerId,
+          playerId: passed.ownerId,
+        });
+        moveRacer(state, racer, -1, { isMainMove: false, source: 'power' }, rng);
+      }
+      if (pEff === 'golisopod' && state.loopGuardCounter < 24) {
+        state.loopGuardCounter += 1;
+        addLog(state, 'power', `🪲 Golisopod retreats -1 after being passed!`, {
+          racerId: passed.racerId,
+          playerId: passed.ownerId,
+        });
+        moveRacer(state, passed, -1, { isMainMove: false, source: 'power' }, rng);
+      }
+      if (
+        eff === 'dhelmise' &&
+        leaders.some((l) => l.instanceId === passed.instanceId) &&
+        pEff !== 'komala' &&
+        pEff !== 'tapu_fini'
+      ) {
+        passed.tripped = true;
+        addLog(state, 'power', `⚓ Dhelmise ANCHOR SHOT faints the leader ${RACERS[passed.racerId].name}!`, {
+          racerId: racer.racerId,
+          playerId: racer.ownerId,
+        });
       }
     }
   }
@@ -1175,6 +1293,13 @@ function beginRacerTurn(state: GameState, racer: ActiveRacer, rng: RngFn): void 
   // Check Tripped recovery (p.21: skip main move, stand upright)
   if (racer.tripped) {
     racer.tripped = false;
+    if (getEffectivePower(state, racer) === 'oricorio_sensu') {
+      addLog(state, 'power', `🪭 Sensu Oricorio drifts +1 while recovering from FAINT!`, {
+        racerId: racer.racerId,
+        playerId: racer.ownerId,
+      });
+      moveRacer(state, racer, 1, { isMainMove: false, source: 'power' }, rng);
+    }
     addLog(
       state,
       'system',
@@ -1556,19 +1681,78 @@ function finalizeMainMove(
     }
   }
 
-  // Gunk: other racers get -1 to main move
-  const gunks = hasActivePower(state, 'gunk', racer.instanceId);
-  for (const gk of gunks) {
-    moveAmt -= 1;
-    triggerScoochers(state, gk, 'Gunk -1', rng);
+  // New Alolan Pokémon main-move modifiers
+  const roll = dieRoll ?? 0;
+  const myProg = getSpaceProgress(state.currentTrack, racer.position);
+  if (eff === 'litten' && roll <= 3) moveAmt += 1;
+  if (eff === 'vikavolt' && roll % 2 === 0) moveAmt += 1;
+  if (eff === 'oricorio_pau' && roll % 2 === 1) moveAmt += 1;
+  if (eff === 'tapu_lele' && roll % 2 === 1) moveAmt += 1;
+  if (eff === 'tapu_bulu' && myProg < 15) moveAmt += 1;
+  if (eff === 'buzzwole' && roll >= 4) moveAmt += 1;
+  if (eff === 'pheromosa') moveAmt += 1;
+  if (eff === 'xurkitree' && (roll === 1 || roll === 6)) moveAmt += 2;
+  if (eff === 'togedemaru' && roll === 6) moveAmt += 2;
+  if (eff === 'blacephalon' && roll === 6) {
+    moveAmt += 2;
+    awardBronzePoints(state, racer.ownerId, 1, 'Blacephalon Mind Blown');
+  }
+  if (eff === 'lycanroc' && !racer.firstTurnTaken) moveAmt += 3;
+  if (eff === 'golisopod' && !racer.firstTurnTaken) moveAmt += 4;
+  if (eff === 'minior' && myProg >= 15) moveAmt += 2;
+  if (eff === 'oricorio_pom') {
+    const shared = getActiveOnTrack(state).some(
+      (o) => o.instanceId !== racer.instanceId && o.position === racer.position
+    );
+    if (shared) moveAmt += 2;
+  }
+  if (eff === 'bruxish') {
+    const leads = getLeadRacers(state);
+    const maxLead = leads.length > 0 ? getSpaceProgress(state.currentTrack, leads[0].position) : 0;
+    if (maxLead - myProg >= 5) moveAmt += 2;
+  }
+  if (eff === 'marshadow') {
+    const lasts = getLastPlaceRacers(state);
+    if (lasts.some((l) => l.instanceId === racer.instanceId)) moveAmt += 3;
+  }
+  if (eff === 'toucannon' && roll >= 5) {
+    const startBuddies = getActiveOnTrack(state).filter(
+      (o) => o.instanceId !== racer.instanceId && o.position === racer.position
+    );
+    for (const b of startBuddies) {
+      moveRacer(state, b, -1, { isMainMove: false, source: 'power' }, rng);
+    }
   }
 
-  moveAmt = Math.max(0, moveAmt);
+  // Gunk (Alolan Muk): other racers get -1 to main move (Solgaleo ignores reductions)
+  if (eff !== 'solgaleo') {
+    const gunks = hasActivePower(state, 'gunk', racer.instanceId);
+    for (const gk of gunks) {
+      moveAmt -= 1;
+      triggerScoochers(state, gk, 'Alolan Muk -1', rng);
+    }
+  }
+
+  moveAmt = eff === 'solgaleo' ? Math.max(roll, moveAmt) : Math.max(0, moveAmt);
 
   if (moveAmt > 0) {
     moveRacer(state, racer, moveAmt, { isMainMove: true, source: 'main' }, rng);
   } else {
     addLog(state, 'move', `${RACERS[racer.racerId].name} moves 0 spaces.`, {
+      racerId: racer.racerId,
+      playerId: racer.ownerId,
+    });
+  }
+
+  // Blacephalon (roll 6) & Pheromosa (roll 1) self-faint after moving
+  if (
+    ((eff === 'blacephalon' && roll === 6) || (eff === 'pheromosa' && roll === 1)) &&
+    state.phase === 'RACING' &&
+    !racer.eliminated &&
+    racer.finishedPlace === null
+  ) {
+    racer.tripped = true;
+    addLog(state, 'power', `💥 ${RACERS[racer.racerId].name} faints after going all-out!`, {
       racerId: racer.racerId,
       playerId: racer.ownerId,
     });

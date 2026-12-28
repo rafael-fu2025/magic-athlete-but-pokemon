@@ -55,8 +55,8 @@ function setupRacingState(
 
 describe('Magical Athlete Shared Engine', () => {
   it('contains all 36 official CMYK racers and both 31-space tracks', () => {
-    expect(ALL_RACER_IDS).toHaveLength(36);
-    expect(Object.keys(RACERS)).toHaveLength(36);
+    expect(ALL_RACER_IDS).toHaveLength(70);
+    expect(Object.keys(RACERS)).toHaveLength(70);
     expect(TRACKS.melemele.spaces).toHaveLength(31);
     expect(TRACKS.ula_ula.spaces).toHaveLength(31);
     expect(TRACKS.poni.spaces).toHaveLength(31);
@@ -257,5 +257,39 @@ describe('Alola 4-Island branching & Mountain 6+ mechanics', () => {
     // Remaining steps: step 1 enters 13 (FAINT! passed), step 2 lands on 14 (Z-Crystal +1)
     expect(p1Racer.position).toBe(14);
     expect(state.players.find((p) => p.id === 'p1')!.bronzeChips).toBe(1);
+  });
+});
+
+describe('70-Racer Alolan Pokémon expansion abilities', () => {
+  it('lets Tapu Bulu plow straight through Ulaula 6+ TO PASS Mountain on a low roll', () => {
+    const state = setupRacingState(
+      [
+        { id: 'p1', name: 'Ash', racerId: 'tapu_bulu', pos: 4 },
+        { id: 'p2', name: 'Misty', racerId: 'coach', pos: 0 },
+      ],
+      'ula_ula'
+    );
+    const bulu = state.activeRacers.find((r) => r.ownerId === 'p1')!;
+    moveRacer(state, bulu, 2, { isMainMove: true, source: 'main' });
+    // Passes space 5 (Mountain) even with roll 2!
+    expect(bulu.position).toBe(6);
+  });
+
+  it('gives Palossand 2 Z-Crystal points on Z-Crystal spaces and keeps Komala immune to FAINT!', () => {
+    const state = setupRacingState(
+      [
+        { id: 'p1', name: 'Ash', racerId: 'palossand', pos: 2 },
+        { id: 'p2', name: 'Misty', racerId: 'komala', pos: 6 },
+      ],
+      'akala'
+    );
+    const pal = state.activeRacers.find((r) => r.ownerId === 'p1')!;
+    const kom = state.activeRacers.find((r) => r.ownerId === 'p2')!;
+    // Space 3 on Akala is Z-Crystal
+    moveRacer(state, pal, 1, { isMainMove: true, source: 'main' });
+    expect(state.players.find((p) => p.id === 'p1')!.bronzeChips).toBe(2);
+    // Space 7 on Akala is FAINT!
+    moveRacer(state, kom, 1, { isMainMove: true, source: 'main' });
+    expect(kom.tripped).toBe(false);
   });
 });
