@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   RACERS,
   TRACKS,
@@ -12,7 +12,7 @@ import { RacerCard } from './RacerCard';
 import { DraftBoard } from './DraftBoard';
 import { ChatPanel } from './ChatPanel';
 import { ConfettiOverlay } from './ConfettiOverlay';
-import { isSfxMuted, toggleSfxMute } from '../lib/sound';
+import { isSfxMuted, sfx, toggleSfxMute } from '../lib/sound';
 
 interface GameTableProps {
   state: PublicGameState;
@@ -24,6 +24,14 @@ interface GameTableProps {
   onLeaveRoom: () => void;
   onOpenRules: () => void;
 }
+
+const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string; key: string }> = [
+  { id: 'table', label: '🏝️ Table', key: '1' },
+  { id: 'board', label: '🎯 Board', key: '2' },
+  { id: 'follow', label: '🏃 Follow', key: '3' },
+  { id: 'podium', label: '🏆 Podium', key: '4' },
+  { id: 'seat', label: '🃏 Seats', key: '5' },
+];
 
 export const GameTable: React.FC<GameTableProps> = ({
   state,
@@ -40,6 +48,9 @@ export const GameTable: React.FC<GameTableProps> = ({
   const [feedOpen, setFeedOpen] = useState(true);
   const [muted, setMutedState] = useState(() => isSfxMuted());
   const [selectedRacePicks, setSelectedRacePicks] = useState<RacerId[]>([]);
+  const [eventBanner, setEventBanner] = useState<string | null>(null);
+
+  const lastLogIdRef = useRef<string | null>(null);
 
   const track = TRACKS[state.currentTrack];
   const me = state.players.find((p) => p.id === myPlayerId);
@@ -63,7 +74,76 @@ export const GameTable: React.FC<GameTableProps> = ({
     [state.players]
   );
 
+  // Trigger contextual SFX & floating Chaos Event Banner when new log entries arrive
+  useEffect(() => {
+    const latest = state.log[state.log.length - 1];
+    if (!latest || latest.id === lastLogIdRef.current) return;
+    lastLogIdRef.current = latest.id;
+
+    const txt = latest.text;
+    if (txt.includes('Mountain')) {
+      sfx.mountainBlock();
+      setEventBanner(txt);
+    } else if (txt.includes('Z-Crystal')) {
+      sfx.zCrystal();
+      setEventBanner(txt);
+    } else if (txt.includes('FAINT!') || txt.includes('faints')) {
+      sfx.trip();
+      setEventBanner(txt);
+    } else if (txt.includes('chooses')) {
+      sfx.branchSplit();
+      setEventBanner(txt);
+    } else if (latest.kind === 'finish') {
+      sfx.finish();
+      setEventBanner(txt);
+    } else if (latest.kind === 'power') {
+      sfx.power();
+      setEventBanner(txt);
+    }
+
+    const timer = window.setTimeout(() => setEventBanner(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [state.log]);
+
+  // Play chime when a branch split opens for me
+  useEffect(() => {
+    if (isMyPendingChoice && state.pendingChoice?.type === 'CHOOSE_BRANCH') {
+      sfx.branchSplit();
+    }
+  }, [isMyPendingChoice, state.pendingChoice?.id, state.pendingChoice?.type]);
+
+  // Keyboard shortcuts: 1-5 Camera Presets, Space to Roll, Esc to close zoom
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      if (e.key === 'Escape' && inspectedRacer) {
+        setInspectedRacer(null);
+        return;
+      }
+      if (e.code === 'Space' && canIRoll) {
+        e.preventDefault();
+        onAction({ type: 'ROLL_DIE' });
+        return;
+      }
+      const preset = CAMERA_PRESETS.find((c) => c.key === e.key);
+      if (preset) {
+        sfx.cameraWhoosh();
+        setCameraPreset(preset.id);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [canIRoll, inspectedRacer, onAction]);
+
+  const switchCamera = (id: CameraPreset) => {
+    sfx.cameraWhoosh();
+    setCameraPreset(id);
+  };
+
   const toggleRacePick = (rid: RacerId) => {
+    sfx.click();
     setSelectedRacePicks((prev) => {
       if (prev.includes(rid)) return prev.filter((x) => x !== rid);
       if (prev.length >= requiredPickCount) return [...prev.slice(1), rid];
@@ -73,6 +153,7 @@ export const GameTable: React.FC<GameTableProps> = ({
 
   const submitRacePicks = () => {
     if (selectedRacePicks.length !== requiredPickCount) return;
+    sfx.draft();
     onAction({ type: 'RACE_PICK_SUBMIT', racerIds: selectedRacePicks });
     setSelectedRacePicks([]);
   };
@@ -89,7 +170,10 @@ export const GameTable: React.FC<GameTableProps> = ({
         onInspectRacer={(rid) => setInspectedRacer(rid)}
       />
 
-      <ConfettiOverlay burstKey={state.phase === 'GAME_OVER' ? 2 : state.phase === 'RACE_SUMMARY' ? 1 : 0} grand={state.phase === 'GAME_OVER'} />
+      <ConfettiOverlay
+        burstKey={state.phase === 'GAME_OVER' ? 2 : state.phase === 'RACE_SUMMARY' ? 1 : 0}
+        grand={state.phase === 'GAME_OVER'}
+      />
 
       {/* TOP FLOATING HUD BAR */}
       <header className="pointer-events-none fixed top-0 left-0 right-0 z-20 flex flex-wrap items-center justify-between gap-2 p-3">
@@ -109,18 +193,12 @@ export const GameTable: React.FC<GameTableProps> = ({
 
         {/* Camera Presets */}
         <div className="pointer-events-auto flex items-center gap-1 rounded-2xl border-[3px] border-slate-950 bg-slate-950/90 p-1 shadow-[4px_4px_0px_#0f172a]">
-          {(
-            [
-              { id: 'table', label: '🏝️ Table' },
-              { id: 'board', label: '🎯 Board' },
-              { id: 'follow', label: '🏃 Follow' },
-              { id: 'seat', label: '🃏 Seats' },
-            ] as Array<{ id: CameraPreset; label: string }>
-          ).map((cam) => (
+          {CAMERA_PRESETS.map((cam) => (
             <button
               key={cam.id}
               type="button"
-              onClick={() => setCameraPreset(cam.id)}
+              onClick={() => switchCamera(cam.id)}
+              title={`Shortcut: ${cam.key}`}
               className={`rounded-xl px-2.5 py-1 text-xs font-extrabold transition ${
                 cameraPreset === cam.id
                   ? 'bg-yellow-300 text-slate-950'
@@ -144,17 +222,23 @@ export const GameTable: React.FC<GameTableProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setFeedOpen((v) => !v)}
+            onClick={() => {
+              sfx.click();
+              setFeedOpen((v) => !v);
+            }}
             className="rounded-xl border-2 border-slate-950 bg-white/95 px-2.5 py-1.5 text-xs font-extrabold text-slate-950 shadow-[3px_3px_0px_#0f172a] hover:bg-yellow-100"
           >
             💬 {feedOpen ? 'Hide' : 'Feed'}
           </button>
           <button
             type="button"
-            onClick={onOpenRules}
+            onClick={() => {
+              sfx.click();
+              onOpenRules();
+            }}
             className="rounded-xl border-2 border-slate-950 bg-yellow-300 px-2.5 py-1.5 text-xs font-extrabold text-slate-950 shadow-[3px_3px_0px_#0f172a] hover:bg-yellow-200"
           >
-            📖 Pokédex
+            📖 Pokédex (70)
           </button>
           <button
             type="button"
@@ -166,15 +250,22 @@ export const GameTable: React.FC<GameTableProps> = ({
         </div>
       </header>
 
+      {/* FLOATING CHAOS EVENT BANNER */}
+      {eventBanner && state.phase === 'RACING' && (
+        <div className="pointer-events-none fixed left-1/2 top-20 z-30 -translate-x-1/2 rounded-2xl border-[3px] border-slate-950 bg-slate-950/92 px-4 py-2 text-center text-xs font-extrabold text-yellow-300 shadow-[5px_5px_0px_#0f172a] backdrop-blur">
+          {eventBanner}
+        </div>
+      )}
+
       {/* FLOATING SCOREBOARD STRIP (TOP-LEFT) */}
-      <aside className="pointer-events-auto fixed left-3 top-20 z-20 hidden w-52 flex-col gap-1.5 md:flex">
+      <aside className="pointer-events-auto fixed left-3 top-20 z-20 hidden w-56 flex-col gap-1.5 md:flex">
         {sortedStandings.map((p, idx) => {
           const isTurn = p.id === activeTurnPlayerId && state.phase === 'RACING';
           return (
             <div
               key={p.id}
-              className={`flex items-center justify-between rounded-xl border-2 border-slate-950 px-2.5 py-1.5 text-xs font-bold shadow-[3px_3px_0px_#0f172a] backdrop-blur ${
-                isTurn ? 'bg-yellow-300 text-slate-950' : 'bg-white/90 text-slate-900'
+              className={`flex items-center justify-between rounded-xl border-2 border-slate-950 px-2.5 py-1.5 text-xs font-bold shadow-[3px_3px_0px_#0f172a] backdrop-blur transition ${
+                isTurn ? 'bg-yellow-300 text-slate-950 scale-[1.03]' : 'bg-white/90 text-slate-900'
               }`}
             >
               <div className="flex items-center gap-1.5 truncate">
@@ -186,7 +277,10 @@ export const GameTable: React.FC<GameTableProps> = ({
                   {idx + 1}. {p.name}
                 </span>
               </div>
-              <span className="shrink-0 font-mono font-black">{p.points} pt</span>
+              <div className="flex items-center gap-1.5 shrink-0 font-mono font-black">
+                {p.bronzeChips > 0 && <span className="text-[10px] text-amber-700">💎{p.bronzeChips}</span>}
+                <span>{p.points}pt</span>
+              </div>
             </div>
           );
         })}
@@ -194,12 +288,8 @@ export const GameTable: React.FC<GameTableProps> = ({
 
       {/* COLLAPSIBLE RIGHT CHAOS FEED & CHAT DRAWER */}
       {feedOpen && (
-        <aside className="pointer-events-auto fixed right-3 top-20 bottom-28 z-20 hidden w-72 overflow-hidden rounded-2xl border-[3px] border-slate-950 bg-white/92 shadow-[5px_5px_0px_#0f172a] backdrop-blur lg:flex lg:flex-col">
-          <ChatPanel
-            log={state.log}
-            chat={chat}
-            onSendChat={onSendChat}
-          />
+        <aside className="pointer-events-auto fixed right-3 top-20 bottom-28 z-20 flex w-72 flex-col overflow-hidden rounded-2xl border-[3px] border-slate-950 bg-white/92 shadow-[5px_5px_0px_#0f172a] backdrop-blur">
+          <ChatPanel log={state.log} chat={chat} onSendChat={onSendChat} />
         </aside>
       )}
 
@@ -286,7 +376,9 @@ export const GameTable: React.FC<GameTableProps> = ({
             <div className="mt-3 grid grid-cols-2 gap-2">
               {lastResult.firstPlace && (
                 <div className="rounded-xl border-2 border-slate-950 bg-yellow-300 p-2.5">
-                  <div className="text-[10px] font-black uppercase">🥇 1st Place (+{lastResult.firstPlace.points} pt)</div>
+                  <div className="text-[10px] font-black uppercase">
+                    🥇 1st Place (+{lastResult.firstPlace.points} pt)
+                  </div>
                   <div className="font-display text-sm font-black">
                     {RACERS[lastResult.firstPlace.racerId].name}
                   </div>
@@ -294,7 +386,9 @@ export const GameTable: React.FC<GameTableProps> = ({
               )}
               {lastResult.secondPlace && (
                 <div className="rounded-xl border-2 border-slate-950 bg-slate-200 p-2.5">
-                  <div className="text-[10px] font-black uppercase">🥈 2nd Place (+{lastResult.secondPlace.points} pt)</div>
+                  <div className="text-[10px] font-black uppercase">
+                    🥈 2nd Place (+{lastResult.secondPlace.points} pt)
+                  </div>
                   <div className="font-display text-sm font-black">
                     {RACERS[lastResult.secondPlace.racerId].name}
                   </div>
@@ -305,7 +399,10 @@ export const GameTable: React.FC<GameTableProps> = ({
               {isHost ? (
                 <button
                   type="button"
-                  onClick={() => onAction({ type: 'NEXT_RACE' })}
+                  onClick={() => {
+                    sfx.click();
+                    onAction({ type: 'NEXT_RACE' });
+                  }}
                   className="rounded-2xl border-[3px] border-slate-950 bg-sky-400 px-5 py-2 font-display text-sm font-black uppercase text-slate-950 shadow-[4px_4px_0px_#0f172a] hover:bg-sky-300"
                 >
                   Next Island Race →
@@ -369,7 +466,6 @@ export const GameTable: React.FC<GameTableProps> = ({
       {/* BOTTOM FLOATING ACTION DOCK (PRE_RACE & RACING) */}
       {(state.phase === 'RACING' || state.phase === 'PRE_RACE') && (
         <div className="pointer-events-none fixed inset-x-0 bottom-3 z-20 flex flex-col items-center gap-2 px-3">
-          {/* Active Pending Choice Banner (Branching Route, Ability Decision, Roll Decision, etc.) */}
           {isMyPendingChoice && state.pendingChoice && (
             <div className="pointer-events-auto w-full max-w-2xl rounded-2xl border-[3px] border-slate-950 bg-[#FFFDF7]/95 p-3 shadow-[6px_6px_0px_#0f172a] backdrop-blur">
               <div className="mb-2 text-center font-display text-sm font-black text-slate-950">
@@ -380,7 +476,8 @@ export const GameTable: React.FC<GameTableProps> = ({
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      sfx.click();
                       onAction({
                         type: 'RESOLVE_CHOICE',
                         choiceId: state.pendingChoice!.id,
@@ -388,8 +485,8 @@ export const GameTable: React.FC<GameTableProps> = ({
                         targetId: opt.targetInstanceId,
                         dieValue: opt.dieValue,
                         spaceIndex: opt.spaceIndex,
-                      })
-                    }
+                      });
+                    }}
                     className="rounded-xl border-2 border-slate-950 bg-yellow-300 px-3.5 py-2 text-left text-xs font-extrabold text-slate-950 shadow-[3px_3px_0px_#0f172a] hover:-translate-y-0.5 hover:bg-yellow-200"
                   >
                     <div>{opt.label}</div>
@@ -404,12 +501,14 @@ export const GameTable: React.FC<GameTableProps> = ({
 
           {/* Main Roll / Status Dock */}
           <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-2xl border-[3px] border-slate-950 bg-white/95 px-4 py-2 shadow-[6px_6px_0px_#0f172a] backdrop-blur">
-            {/* My Active Pokémon Quick-Inspect Pills */}
             {myActiveRacers.map((ar) => (
               <button
                 key={ar.instanceId}
                 type="button"
-                onClick={() => setInspectedRacer(ar.racerId)}
+                onClick={() => {
+                  sfx.cardFlip();
+                  setInspectedRacer(ar.racerId);
+                }}
                 className="flex items-center gap-2 rounded-xl border-2 border-slate-950 bg-slate-100 px-2.5 py-1.5 text-left hover:bg-yellow-100"
               >
                 <span className="text-lg">{RACERS[ar.racerId].badge}</span>
@@ -424,13 +523,19 @@ export const GameTable: React.FC<GameTableProps> = ({
               </button>
             ))}
 
+            {state.lastDieRoll && (
+              <div className="rounded-xl border-2 border-slate-950 bg-slate-950 px-2.5 py-1 font-mono text-xs font-black text-yellow-300">
+                🎲 {state.lastDieRoll.value}
+              </div>
+            )}
+
             {canIRoll ? (
               <button
                 type="button"
                 onClick={() => onAction({ type: 'ROLL_DIE' })}
                 className="rounded-2xl border-[3px] border-slate-950 bg-rose-500 px-6 py-2.5 font-display text-base font-black uppercase tracking-wide text-white shadow-[4px_4px_0px_#0f172a] transition hover:-translate-y-0.5 hover:bg-rose-400 active:translate-y-0"
               >
-                🎲 ROLL 3D DIE!
+                🎲 ROLL 3D DIE <span className="ml-1 text-[10px] opacity-80">[SPACE]</span>
               </button>
             ) : (
               <div className="px-3 py-1.5 text-xs font-extrabold text-slate-700">
@@ -443,10 +548,14 @@ export const GameTable: React.FC<GameTableProps> = ({
               </div>
             )}
           </div>
+
+          <div className="hidden rounded-full bg-slate-950/75 px-3 py-0.5 text-[10px] font-bold text-slate-200 backdrop-blur sm:block">
+            Drag to orbit • Scroll to zoom • Keys 1–5 camera • Click any 3D Pokémon or card to inspect
+          </div>
         </div>
       )}
 
-      {/* POP-ART FULL CARD ZOOM MODAL (Triggered by clicking 3D standees, 3D cards, or HUD) */}
+      {/* POP-ART FULL CARD ZOOM MODAL */}
       {inspectedRacer && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm"
@@ -459,7 +568,7 @@ export const GameTable: React.FC<GameTableProps> = ({
               onClick={() => setInspectedRacer(null)}
               className="mt-3 w-full rounded-xl border-2 border-slate-950 bg-white py-2 text-xs font-black uppercase text-slate-950 shadow-[3px_3px_0px_#0f172a]"
             >
-              Close Card
+              Close Card [ESC]
             </button>
           </div>
         </div>

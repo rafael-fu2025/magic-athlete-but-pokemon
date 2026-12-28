@@ -87,6 +87,10 @@ export const sfx = {
     tone(560, 0.045, 'triangle', 0.045);
     noiseBurst(0.02, 0.025, 0, 2600);
   },
+  cameraWhoosh: () => {
+    noiseBurst(0.14, 0.03, 0, 950);
+    tone(240, 0.14, 'sine', 0.025, 0, 420);
+  },
   cardFlip: () => {
     noiseBurst(0.05, 0.045, 0, 2400);
     tone(380, 0.06, 'triangle', 0.04, 0.01, 620);
@@ -97,27 +101,39 @@ export const sfx = {
     tone(660, 0.12, 'triangle', 0.075, 0.06);
   },
   roll: () => {
-    // Slow, weighty 3D dice bounces timed to 1700ms roll
-    const clacks = [0.05, 0.22, 0.42, 0.66, 0.88, 1.18, 1.44];
+    // Crisp physical dice bounces timed to ~1.05s 3D tabletop tumble
+    const clacks = [0.04, 0.18, 0.34, 0.52, 0.72, 0.9];
     clacks.forEach((d, i) => {
-      noiseBurst(0.04, Math.max(0.02, 0.06 - i * 0.005), d, 1300 + i * 190);
-      tone(200 + i * 38, 0.04, 'square', 0.025, d);
+      noiseBurst(0.038, Math.max(0.02, 0.06 - i * 0.006), d, 1350 + i * 210);
+      tone(210 + i * 42, 0.038, 'square', 0.022, d);
     });
-    // Final settle pop right when die stops
-    tone(520, 0.11, 'triangle', 0.075, 1.66, 760);
+    tone(540, 0.11, 'triangle', 0.075, 1.02, 780);
   },
   hop: (stepIndex = 0) => {
-    const base = 360 + Math.min(stepIndex, 10) * 38;
-    tone(base, 0.075, 'sine', 0.065, 0, base * 1.38);
+    const base = 360 + Math.min(stepIndex, 10) * 36;
+    tone(base, 0.072, 'sine', 0.062, 0, base * 1.4);
   },
   warp: () => {
     tone(260, 0.22, 'sine', 0.075, 0, 1080);
     tone(520, 0.18, 'triangle', 0.05, 0.07, 1440);
   },
+  zCrystal: () => {
+    tone(880, 0.09, 'triangle', 0.075, 0);
+    tone(1174, 0.11, 'triangle', 0.08, 0.06);
+    tone(1568, 0.18, 'sine', 0.075, 0.13);
+  },
   star: () => {
     tone(784, 0.08, 'triangle', 0.075, 0);
     tone(1046, 0.11, 'triangle', 0.08, 0.06);
     tone(1318, 0.16, 'sine', 0.075, 0.13);
+  },
+  branchSplit: () => {
+    tone(523, 0.08, 'triangle', 0.06, 0);
+    tone(659, 0.11, 'triangle', 0.065, 0.07);
+  },
+  mountainBlock: () => {
+    tone(140, 0.18, 'sawtooth', 0.075, 0, 72);
+    noiseBurst(0.14, 0.065, 0, 480);
   },
   power: () => {
     tone(587, 0.08, 'sawtooth', 0.045, 0, 698);

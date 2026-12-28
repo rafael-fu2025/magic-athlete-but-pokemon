@@ -273,11 +273,27 @@ export function createIslandBoardTexture(trackSide: TrackSide): THREE.CanvasText
       const [x2, y2] = toPx(next.x, next.z);
       // Thick black backing
       ctx.strokeStyle = '#0F172A';
-      ctx.lineWidth = 108;
+      ctx.lineWidth = 112;
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
       ctx.stroke();
+
+      // Subtle golden directional chevron at segment midpoint
+      const mx = (x1 + x2) * 0.5;
+      const my = (y1 + y2) * 0.5;
+      const ang = Math.atan2(y2 - y1, x2 - x1);
+      ctx.save();
+      ctx.translate(mx, my);
+      ctx.rotate(ang);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(-10, -14);
+      ctx.lineTo(10, 0);
+      ctx.lineTo(-10, 14);
+      ctx.stroke();
+      ctx.restore();
     }
   }
   ctx.restore();
@@ -317,10 +333,14 @@ export function createIslandBoardTexture(trackSide: TrackSide): THREE.CanvasText
     ctx.roundRect(x - 8, y - 8, tileW + 16, tileH + 16, 22);
     ctx.fill();
 
-    // Tile fill
+    // Tile fill with crisp top-left glossy bevel highlight
     ctx.fillStyle = TILE_HEX[sp.color] ?? '#FFFFFF';
     ctx.beginPath();
     ctx.roundRect(x, y, tileW, tileH, 16);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.beginPath();
+    ctx.roundRect(x + 4, y + 4, tileW - 8, tileH * 0.36, 12);
     ctx.fill();
 
     // Finish checkerboard pattern
@@ -722,6 +742,34 @@ export function createNameplateTexture(
   ctx.font = '900 36px "JetBrains Mono", monospace';
   ctx.textAlign = 'center';
   ctx.fillText(`${points}pt`, w - 89, h / 2 + 2);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  textureCache.set(key, tex);
+  return tex;
+}
+
+/** Sunlit Alola tropical sky dome gradient texture */
+export function createSkyDomeTexture(): THREE.CanvasTexture {
+  const key = 'alola_sky_dome';
+  const cached = textureCache.get(key);
+  if (cached) return cached;
+
+  const w = 512;
+  const h = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0.0, '#0284C7');
+  grad.addColorStop(0.42, '#38BDF8');
+  grad.addColorStop(0.72, '#BAE6FD');
+  grad.addColorStop(0.92, '#FEF3C7');
+  grad.addColorStop(1.0, '#FDE68A');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
